@@ -116,6 +116,7 @@ final class JobCommands {
         response.put("processedBytes", job.processedBytes());
         response.put("queued", job.queued());
         response.put("active", job.active());
+        response.put("tools", job.tools());
         if (durationMillis != null) {
             response.put("durationMillis", durationMillis);
         }

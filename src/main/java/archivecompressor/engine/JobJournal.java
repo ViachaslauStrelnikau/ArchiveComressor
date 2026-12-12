@@ -10,6 +10,8 @@ import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.UUID;
@@ -17,7 +19,7 @@ import java.util.UUID;
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 
 public final class JobJournal {
-    private static final int SCHEMA_VERSION = 3;
+    private static final int SCHEMA_VERSION = 4;
     private static final int BUSY_TIMEOUT_MS = 5000;
 
     private JobJournal() {}
@@ -25,7 +27,7 @@ public final class JobJournal {
     public record Snapshot(String jobId, Path input, Path output, CompressionSettings compression, Parallelism jobs,
                            String state, long sourceBytes, int files, int issues, int copied, int errors,
                            long processedBytes, String engineVersion, Instant createdAt, String runToken,
-                           int queued, int active, Optional<Path> report) {}
+                           int queued, int active, Optional<Path> report, Map<String, String> tools) {}
 
     public static Snapshot status(Path output) throws IOException, SQLException {
         return read(JobWorkspace.forDestination(output));
@@ -33,6 +35,11 @@ public final class JobJournal {
 
     static void initialize(JobWorkspace workspace, ArchivePlan plan, CompressionSettings compression, Parallelism jobs,
                            String version) throws IOException, SQLException {
+        initialize(workspace, plan, compression, jobs, version, Map.of());
+    }
+
+    static void initialize(JobWorkspace workspace, ArchivePlan plan, CompressionSettings compression, Parallelism jobs,
+                           String version, Map<String, String> tools) throws IOException, SQLException {
         if (Files.exists(workspace.journal(), NOFOLLOW_LINKS)) {
             throw new IOException("В назначении уже есть задание. Используйте status или resume.");
         }
@@ -44,6 +51,7 @@ public final class JobJournal {
                 createSchema(connection);
                 insertJob(connection, plan, compression, jobs, version);
                 insertPlan(connection, plan);
+                insertTools(connection, tools);
                 connection.commit();
             }
             Files.move(pending, workspace.journal());
@@ -82,15 +90,18 @@ public final class JobJournal {
         Connection connection = connect(workspace.journal(), false);
         try {
             int schema = schemaVersion(connection);
-            if (schema == 1 || schema == 2) {
+            if (schema >= 1 && schema < SCHEMA_VERSION) {
                 connection.setAutoCommit(false);
                 try (var statement = connection.createStatement()) {
                     if (schema == 1) {
                         statement.execute("ALTER TABLE task ADD COLUMN output_hash TEXT");
                         statement.execute("ALTER TABLE task ADD COLUMN error_code TEXT");
                     }
-                    statement.execute("ALTER TABLE job ADD COLUMN run_token TEXT");
-                    statement.execute("ALTER TABLE job ADD COLUMN pause_token TEXT");
+                    if (schema <= 2) {
+                        statement.execute("ALTER TABLE job ADD COLUMN run_token TEXT");
+                        statement.execute("ALTER TABLE job ADD COLUMN pause_token TEXT");
+                    }
+                    statement.execute("CREATE TABLE tool (name TEXT PRIMARY KEY, version TEXT NOT NULL)");
                     statement.execute("PRAGMA user_version = " + SCHEMA_VERSION);
                     connection.commit();
                     connection.setAutoCommit(true);
@@ -130,6 +141,7 @@ public final class JobJournal {
         requireJournal(workspace);
         try (var connection = connect(workspace.journal(), true)) {
             int schema = schemaVersion(connection);
+            Map<String, String> tools = schema >= 4 ? readTools(connection) : Map.of();
             String tokenColumn = schema >= 3 ? "run_token" : "NULL AS run_token";
             try (var statement = connection.createStatement();
                  var result = statement.executeQuery("""
@@ -159,7 +171,29 @@ public final class JobJournal {
                         result.getInt("copied"), result.getInt("errors"), result.getLong("processed_bytes"),
                         result.getString("engine_version"), Instant.parse(result.getString("created_at")),
                         result.getString("run_token"), result.getInt("queued"), result.getInt("active"),
-                        Files.isRegularFile(workspace.report(), NOFOLLOW_LINKS) ? Optional.of(workspace.report()) : Optional.empty());
+                        Files.isRegularFile(workspace.report(), NOFOLLOW_LINKS) ? Optional.of(workspace.report()) : Optional.empty(),
+                        tools);
+            }
+        }
+    }
+
+    private static Map<String, String> readTools(Connection connection) throws SQLException {
+        var tools = new LinkedHashMap<String, String>();
+        try (var statement = connection.createStatement();
+             var rows = statement.executeQuery("SELECT name, version FROM tool ORDER BY name")) {
+            while (rows.next()) {
+                tools.put(rows.getString(1), rows.getString(2));
+            }
+        }
+        return Map.copyOf(tools);
+    }
+
+    private static void insertTools(Connection connection, Map<String, String> versions) throws SQLException {
+        try (var statement = connection.prepareStatement("INSERT INTO tool (name, version) VALUES (?, ?)")) {
+            for (var entry : versions.entrySet()) {
+                statement.setString(1, entry.getKey());
+                statement.setString(2, entry.getValue());
+                statement.executeUpdate();
             }
         }
     }
@@ -206,6 +240,7 @@ public final class JobJournal {
             statement.execute("CREATE INDEX task_queue ON task (state, ordinal)");
             statement.execute("CREATE TABLE directory (ordinal INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE)");
             statement.execute("CREATE TABLE issue (ordinal INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, reason TEXT NOT NULL)");
+            statement.execute("CREATE TABLE tool (name TEXT PRIMARY KEY, version TEXT NOT NULL)");
         }
     }
 

@@ -98,14 +98,14 @@ final class VerifiedCopy {
                 }
                 output.force(true);
             }
-            String copied = hash(temporary);
+            var candidate = CandidateFile.inspect(temporary);
             validateSource(original, file);
             String after = hash(original);
             BasicFileAttributes finalState = validateSource(original, file);
             if (!Objects.equals(initial.fileKey(), finalState.fileKey()) || !before.equals(after)) {
                 throw new CopyFailure("source_changed", original);
             }
-            if (!before.equals(copied)) {
+            if (candidate.bytes() != file.size() || !before.equals(candidate.sha256())) {
                 throw new CopyFailure("checksum_mismatch", temporary);
             }
             try {
@@ -113,7 +113,7 @@ final class VerifiedCopy {
             } catch (IOException ignored) {
                 // Preserve timestamps when the destination permits it.
             }
-            return copied;
+            return candidate.sha256();
         } catch (IOException | RuntimeException ex) {
             if (created) {
                 try {

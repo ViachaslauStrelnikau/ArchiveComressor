@@ -74,7 +74,8 @@ public final class CopyJob {
             throw new IOException("Путь назначения изменился после анализа.");
         }
         try (var ignored = workspace.lock()) {
-            JobJournal.initialize(workspace, plan, compression, jobs, version);
+            var tools = NativeTools.inspect(NativeTools.configuredDirectory());
+            JobJournal.initialize(workspace, plan, compression, jobs, version, tools);
             var stored = JobJournal.read(workspace);
             events.accept(new JobEvent.PlanReady(stored.jobId(), plan.files().size(), plan.sourceBytes(), plan.requiredBytes()));
             return execute(workspace, jobs, cancellation);
