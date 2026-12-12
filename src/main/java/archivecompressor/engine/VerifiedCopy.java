@@ -1,0 +1,185 @@
+package archivecompressor.engine;
+
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
+import java.util.Objects;
+
+import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
+import static java.nio.file.StandardOpenOption.CREATE_NEW;
+import static java.nio.file.StandardOpenOption.READ;
+import static java.nio.file.StandardOpenOption.WRITE;
+
+final class VerifiedCopy {
+    static final class CopyFailure extends IOException {
+        final String code;
+
+        CopyFailure(String code, Path path) {
+            super(code + ": " + path);
+            this.code = code;
+        }
+    }
+
+    static void ensureDirectory(Path root, Path relative, boolean create) throws IOException {
+        requireDirectory(root);
+        if (relative == null) {
+            return;
+        }
+        requireRelative(relative);
+        Path current = root;
+        for (Path name : relative) {
+            current = current.resolve(name);
+            if (create) {
+                try {
+                    Files.createDirectory(current);
+                } catch (FileAlreadyExistsException ignored) {
+                    // Verify the existing entry before descending into it.
+                }
+            }
+            requireDirectory(current);
+        }
+    }
+
+    static Path destination(Path root, Path relative, boolean createParents) throws IOException {
+        requireRelative(relative);
+        ensureDirectory(root, relative.getParent(), createParents);
+        return root.resolve(relative);
+    }
+
+    static void requireDirectory(Path path) throws IOException {
+        var attributes = Files.readAttributes(path, BasicFileAttributes.class, NOFOLLOW_LINKS);
+        if (!attributes.isDirectory() || attributes.isOther() || attributes.isSymbolicLink()) {
+            throw new CopyFailure("unsafe_directory", path);
+        }
+    }
+
+    private static void requireRelative(Path relative) throws IOException {
+        if (relative.getRoot() != null || relative.toString().isBlank() || !relative.normalize().equals(relative)
+                || relative.startsWith("..")) {
+            throw new CopyFailure("unsafe_path", relative);
+        }
+    }
+
+    static String stage(Path input, ArchivePlan.FileTask file, Path temporary) throws IOException {
+        Path original = destination(input, file.relativePath(), false);
+        BasicFileAttributes initial = validateSource(original, file);
+        String before = hash(original);
+        boolean created = false;
+        try {
+            try (var source = FileChannel.open(original, READ, NOFOLLOW_LINKS);
+                 var output = FileChannel.open(temporary, CREATE_NEW, WRITE, NOFOLLOW_LINKS)) {
+                created = true;
+                var buffer = ByteBuffer.allocate(128 * 1024);
+                long bytes = 0;
+                while (source.read(buffer) >= 0) {
+                    if (Thread.currentThread().isInterrupted()) {
+                        throw new java.io.InterruptedIOException("Copy interrupted");
+                    }
+                    buffer.flip();
+                    bytes += buffer.remaining();
+                    if (bytes > file.size()) {
+                        throw new CopyFailure("source_changed", original);
+                    }
+                    while (buffer.hasRemaining()) {
+                        output.write(buffer);
+                    }
+                    buffer.clear();
+                }
+                if (bytes != file.size()) {
+                    throw new CopyFailure("source_changed", original);
+                }
+                output.force(true);
+            }
+            String copied = hash(temporary);
+            validateSource(original, file);
+            String after = hash(original);
+            BasicFileAttributes finalState = validateSource(original, file);
+            if (!Objects.equals(initial.fileKey(), finalState.fileKey()) || !before.equals(after)) {
+                throw new CopyFailure("source_changed", original);
+            }
+            if (!before.equals(copied)) {
+                throw new CopyFailure("checksum_mismatch", temporary);
+            }
+            try {
+                Files.setLastModifiedTime(temporary, file.modified());
+            } catch (IOException ignored) {
+                // Preserve timestamps when the destination permits it.
+            }
+            return copied;
+        } catch (IOException | RuntimeException ex) {
+            if (created) {
+                try {
+                    Files.deleteIfExists(temporary);
+                } catch (IOException cleanupError) {
+                    ex.addSuppressed(cleanupError);
+                }
+            }
+            throw ex;
+        }
+    }
+
+    private static BasicFileAttributes validateSource(Path original, ArchivePlan.FileTask expected) throws IOException {
+        var state = Files.readAttributes(original, BasicFileAttributes.class, NOFOLLOW_LINKS);
+        if (!state.isRegularFile() || state.isOther() || state.isSymbolicLink() || state.size() != expected.size()
+                || !state.lastModifiedTime().equals(expected.modified()) || ArchivePlanner.hasAlternateStreams(original)) {
+            throw new CopyFailure("source_changed", original);
+        }
+        return state;
+    }
+
+    static void publish(Path temporary, Path output) throws IOException {
+        if (Files.exists(output, NOFOLLOW_LINKS)) {
+            throw new CopyFailure("output_conflict", output);
+        }
+        var storage = Files.getFileStore(output.getParent());
+        if (!System.getProperty("os.name").startsWith("Windows") || output.toString().startsWith("\\\\")
+                || !storage.type().equalsIgnoreCase("NTFS") || !storage.equals(Files.getFileStore(temporary))) {
+            throw new CopyFailure("unsupported_publication_volume", output);
+        }
+        try {
+            // Same-volume Windows moves without flags use MoveFileEx without REPLACE_EXISTING.
+            Files.move(temporary, output);
+        } catch (FileAlreadyExistsException ex) {
+            throw new CopyFailure("output_conflict", output);
+        }
+    }
+
+    static boolean matches(Path path, String expected) throws IOException {
+        try {
+            var attributes = Files.readAttributes(path, BasicFileAttributes.class, NOFOLLOW_LINKS);
+            return attributes.isRegularFile() && !attributes.isOther() && !attributes.isSymbolicLink()
+                    && !ArchivePlanner.hasAlternateStreams(path) && hash(path).equals(expected);
+        } catch (NoSuchFileException ex) {
+            return false;
+        }
+    }
+
+    static String hash(Path path) throws IOException {
+        final MessageDigest digest;
+        try {
+            digest = MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException ex) {
+            throw new IllegalStateException("SHA-256 unavailable", ex);
+        }
+        try (var file = Files.newByteChannel(path, READ, NOFOLLOW_LINKS)) {
+            var buffer = ByteBuffer.allocate(128 * 1024);
+            while (file.read(buffer) >= 0) {
+                if (Thread.currentThread().isInterrupted()) {
+                    throw new java.io.InterruptedIOException("Hash interrupted");
+                }
+                buffer.flip();
+                digest.update(buffer);
+                buffer.clear();
+            }
+        }
+        return HexFormat.of().formatHex(digest.digest());
+    }
+}

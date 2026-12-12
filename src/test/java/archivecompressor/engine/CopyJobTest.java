@@ -1,0 +1,115 @@
+package archivecompressor.engine;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
+import java.time.Instant;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+class CopyJobTest {
+    @TempDir
+    Path temporary;
+    private Path input;
+    private Path output;
+    private final CopyJob engine = new CopyJob();
+
+    @BeforeEach
+    void setUp() throws Exception {
+        assumeTrue(System.getProperty("os.name").startsWith("Windows"));
+        assumeTrue(Files.getFileStore(temporary).type().equalsIgnoreCase("NTFS"));
+        input = Files.createDirectory(temporary.resolve("Входная папка"));
+        output = temporary.resolve("Компактная копия");
+        Files.writeString(input.resolve("файл.txt"), "тестовые данные");
+        Files.createDirectory(input.resolve("пустая папка"));
+    }
+
+    @Test
+    void verifiesAndPublishesCopyAndPreservesEmptyDirectory() throws Exception {
+        String originalHash = VerifiedCopy.hash(input.resolve("файл.txt"));
+        var outcome = engine.start(input, output, CompressionSettings.DEFAULT, Parallelism.AUTO, "test");
+
+        assertEquals("completed", outcome.state());
+        assertEquals(1, outcome.copied());
+        assertEquals(originalHash, VerifiedCopy.hash(output.resolve("файл.txt")));
+        assertEquals(originalHash, VerifiedCopy.hash(input.resolve("файл.txt")));
+        assertEquals(Files.getLastModifiedTime(input.resolve("файл.txt")), Files.getLastModifiedTime(output.resolve("файл.txt")));
+        assertTrue(Files.isDirectory(output.resolve("пустая папка")));
+    }
+
+    @Test
+    void resumesIfProcessStoppedBeforePublication() throws Exception {
+        var workspace = preparePublication();
+        Path pending = Files.createDirectory(workspace.serviceDirectory().resolve("pending")).resolve("1.part");
+        Files.writeString(pending, "stale partial file");
+
+        var outcome = engine.resume(output);
+
+        assertEquals("completed", outcome.state());
+        assertEquals(VerifiedCopy.hash(input.resolve("файл.txt")), VerifiedCopy.hash(output.resolve("файл.txt")));
+        assertFalse(Files.exists(pending));
+    }
+
+    @Test
+    void acceptsMatchingPublicationWithoutWritingItAgain() throws Exception {
+        preparePublication();
+        Path target = Files.copy(input.resolve("файл.txt"), output.resolve("файл.txt"));
+        var sentinel = FileTime.from(Instant.parse("2024-01-01T00:00:00Z"));
+        Files.setLastModifiedTime(target, sentinel);
+
+        var outcome = engine.resume(output);
+
+        assertEquals("completed", outcome.state());
+        assertEquals(1, outcome.copied());
+        assertEquals(sentinel, Files.getLastModifiedTime(target));
+    }
+
+    @Test
+    void preservesConflictingDestinationAndCopiesOtherFiles() throws Exception {
+        Files.writeString(input.resolve("я.txt"), "independent");
+        preparePublication();
+        Path target = Files.writeString(output.resolve("файл.txt"), "foreign file");
+
+        var outcome = engine.resume(output);
+
+        assertEquals("completed_with_exceptions", outcome.state());
+        assertEquals(1, outcome.errors());
+        assertEquals(1, outcome.copied());
+        assertEquals("foreign file", Files.readString(target));
+        assertEquals("independent", Files.readString(output.resolve("я.txt")));
+    }
+
+    @Test
+    void doesNotPublishWhenSourceChangedSincePlan() throws Exception {
+        preparePublication();
+        Files.writeString(input.resolve("файл.txt"), "changed");
+
+        var outcome = engine.resume(output);
+
+        assertEquals("completed_with_exceptions", outcome.state());
+        assertEquals(1, outcome.errors());
+        assertFalse(Files.exists(output.resolve("файл.txt")));
+    }
+
+    private JobWorkspace preparePublication() throws Exception {
+        var plan = new ArchivePlanner().analyze(input, output, Parallelism.AUTO);
+        var workspace = JobWorkspace.forDestination(plan.paths().output());
+        try (var ignored = workspace.lock()) {
+            JobJournal.initialize(workspace, plan, CompressionSettings.DEFAULT, Parallelism.AUTO, "test");
+            try (var connection = JobJournal.openForExecution(workspace)) {
+                var journal = new JournalTasks(connection);
+                var entry = journal.page("queued", 0, 1).getFirst();
+                journal.update(entry, "publishing", VerifiedCopy.hash(input.resolve(entry.file().relativePath())), null);
+                journal.state("running");
+            }
+        }
+        return workspace;
+    }
+}

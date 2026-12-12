@@ -24,7 +24,7 @@ class JobJournalTest {
         var jpeg = new CompressionSettings(OptionalInt.empty(), CompressionSettings.VideoQuality.MAXIMUM);
         var jobs = new Parallelism(OptionalInt.of(1));
 
-        var created = JobJournal.start(plan, jpeg, jobs, "test-version");
+        var created = start(plan, jpeg, jobs, "test-version");
         assertEquals(created, JobJournal.status(output));
         assertEquals(jpeg, created.compression());
         assertEquals(jobs, created.jobs());
@@ -47,7 +47,7 @@ class JobJournalTest {
     @Test
     void readsCommittedStateWhileAnotherConnectionWrites() throws Exception {
         Path output = temporary.resolve("output");
-        JobJournal.start(sample(output), CompressionSettings.DEFAULT, Parallelism.AUTO, "test");
+        start(sample(output), CompressionSettings.DEFAULT, Parallelism.AUTO, "test");
         Path database = JobWorkspace.forDestination(output).journal();
 
         try (var writer = JobJournal.connect(database, false);
@@ -80,13 +80,13 @@ class JobJournalTest {
         Path target = Files.createDirectory(temporary.resolve("output"));
         var plan = sample(target);
         Path existing = Files.writeString(target.resolve("keep.txt"), "keep");
-        assertThrows(IOException.class, () -> JobJournal.start(plan, CompressionSettings.DEFAULT, Parallelism.AUTO, "test"));
+        assertThrows(IOException.class, () -> start(plan, CompressionSettings.DEFAULT, Parallelism.AUTO, "test"));
         assertEquals("keep", Files.readString(existing));
         assertFalse(Files.exists(JobWorkspace.forDestination(target).journal()));
 
         Files.delete(existing);
-        var first = JobJournal.start(plan, CompressionSettings.DEFAULT, Parallelism.AUTO, "test");
-        assertThrows(IOException.class, () -> JobJournal.start(plan, CompressionSettings.DEFAULT, Parallelism.AUTO, "test"));
+        var first = start(plan, CompressionSettings.DEFAULT, Parallelism.AUTO, "test");
+        assertThrows(IOException.class, () -> start(plan, CompressionSettings.DEFAULT, Parallelism.AUTO, "test"));
         assertEquals(first, JobJournal.status(target));
     }
 
@@ -105,5 +105,14 @@ class JobJournalTest {
         Files.writeString(input.resolve("отчёт.txt"), "12345");
         Files.createDirectory(input.resolve("empty"));
         return new ArchivePlanner().analyze(input, output, Parallelism.AUTO);
+    }
+
+    private JobJournal.Snapshot start(ArchivePlan plan, CompressionSettings settings, Parallelism parallelism, String version)
+            throws IOException, SQLException {
+        var workspace = JobWorkspace.forDestination(plan.paths().output());
+        try (var ignored = workspace.lock()) {
+            JobJournal.initialize(workspace, plan, settings, parallelism, version);
+            return JobJournal.read(workspace);
+        }
     }
 }

@@ -16,25 +16,14 @@ import java.util.UUID;
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 
 public final class JobJournal {
-    private static final int SCHEMA_VERSION = 1;
+    private static final int SCHEMA_VERSION = 2;
     private static final int BUSY_TIMEOUT_MS = 5000;
 
     private JobJournal() {}
 
     public record Snapshot(String jobId, Path input, Path output, CompressionSettings compression, Parallelism jobs,
-                           String state, long sourceBytes, int files, int issues, String engineVersion, Instant createdAt) {}
-
-    public static Snapshot start(ArchivePlan plan, CompressionSettings compression, Parallelism jobs, String version)
-            throws IOException, SQLException {
-        JobWorkspace workspace = JobWorkspace.forDestination(plan.paths().output());
-        if (!workspace.destination().equals(plan.paths().output())) {
-            throw new IOException("Путь назначения изменился после анализа.");
-        }
-        try (var ignored = workspace.lock()) {
-            initialize(workspace, plan, compression, jobs, version);
-            return read(workspace);
-        }
-    }
+                           String state, long sourceBytes, int files, int issues, int copied, int errors,
+                           long processedBytes, String engineVersion, Instant createdAt) {}
 
     public static Snapshot status(Path output) throws IOException, SQLException {
         return read(JobWorkspace.forDestination(output));
@@ -86,18 +75,60 @@ public final class JobJournal {
         return DriverManager.getConnection("jdbc:sqlite:" + path, settings.toProperties());
     }
 
-    private static Snapshot read(JobWorkspace workspace) throws IOException, SQLException {
+    static Connection openForExecution(JobWorkspace workspace) throws IOException, SQLException {
+        requireJournal(workspace);
+        Connection connection = connect(workspace.journal(), false);
+        try {
+            int schema;
+            try (var statement = connection.createStatement();
+                 var row = statement.executeQuery("PRAGMA user_version")) {
+                if (!row.next()) {
+                    throw new SQLException("Не удалось прочитать версию журнала.");
+                }
+                schema = row.getInt(1);
+            }
+            if (schema == 1) {
+                connection.setAutoCommit(false);
+                try (var statement = connection.createStatement()) {
+                    statement.execute("ALTER TABLE task ADD COLUMN output_hash TEXT");
+                    statement.execute("ALTER TABLE task ADD COLUMN error_code TEXT");
+                    statement.execute("PRAGMA user_version = " + SCHEMA_VERSION);
+                    connection.commit();
+                    connection.setAutoCommit(true);
+                }
+            } else if (schema != SCHEMA_VERSION) {
+                throw new SQLException("Неподдерживаемая версия журнала: " + schema);
+            }
+            return connection;
+        } catch (SQLException | RuntimeException ex) {
+            try {
+                connection.close();
+            } catch (SQLException closeError) {
+                ex.addSuppressed(closeError);
+            }
+            throw ex;
+        }
+    }
+
+    private static void requireJournal(JobWorkspace workspace) throws IOException {
         if (!Files.isRegularFile(workspace.journal(), NOFOLLOW_LINKS)) {
             throw new IOException("Журнал задания отсутствует для назначения: " + workspace.destination());
         }
         workspace.requireServiceDirectory();
+    }
+
+    static Snapshot read(JobWorkspace workspace) throws IOException, SQLException {
+        requireJournal(workspace);
         try (var connection = connect(workspace.journal(), true);
              var statement = connection.createStatement();
              var result = statement.executeQuery("""
                      SELECT job_id, input_path, output_path, jpeg_quality, video_quality, job_limit, state,
                             source_bytes, engine_version, created_at,
                             (SELECT COUNT(*) FROM task) AS files,
-                            (SELECT COUNT(*) FROM issue) AS issues
+                            (SELECT COUNT(*) FROM issue) AS issues,
+                            (SELECT COUNT(*) FROM task WHERE state = 'copied') AS copied,
+                            (SELECT COUNT(*) FROM task WHERE state = 'failed') AS errors,
+                            (SELECT COALESCE(SUM(size), 0) FROM task WHERE state = 'copied') AS processed_bytes
                      FROM job WHERE singleton = 1
                      """)) {
             if (!result.next()) {
@@ -112,6 +143,7 @@ public final class JobJournal {
             return new Snapshot(result.getString("job_id"), Path.of(result.getString("input_path")), output, compression,
                     new Parallelism(nullableInt(result, "job_limit")), result.getString("state"),
                     result.getLong("source_bytes"), result.getInt("files"), result.getInt("issues"),
+                    result.getInt("copied"), result.getInt("errors"), result.getLong("processed_bytes"),
                     result.getString("engine_version"), Instant.parse(result.getString("created_at")));
         }
     }
@@ -148,7 +180,9 @@ public final class JobJournal {
                         size INTEGER NOT NULL,
                         modified TEXT NOT NULL,
                         category TEXT NOT NULL,
-                        state TEXT NOT NULL DEFAULT 'queued'
+                        state TEXT NOT NULL DEFAULT 'queued',
+                        output_hash TEXT,
+                        error_code TEXT
                     )
                     """);
             statement.execute("CREATE INDEX task_queue ON task (state, ordinal)");

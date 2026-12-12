@@ -26,7 +26,8 @@ public record ArchivePlan(ArchivePaths paths, List<Path> directories, List<FileT
         SPECIAL_FILE("Объект не является обычным файлом."),
         ALTERNATE_STREAM("Найден дополнительный поток NTFS."),
         UNREADABLE("Не удалось прочитать файл или каталог."),
-        NAME_COLLISION("Коллизия имён в выходном дереве.");
+        NAME_COLLISION("Коллизия имён в выходном дереве."),
+        DESTINATION_CONFLICT("Не удалось создать каталог в выходном дереве.");
 
         private final String message;
 

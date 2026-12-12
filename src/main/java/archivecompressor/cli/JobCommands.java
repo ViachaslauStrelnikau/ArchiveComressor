@@ -1,6 +1,6 @@
 package archivecompressor.cli;
 
-import archivecompressor.engine.ArchivePlanner;
+import archivecompressor.engine.CopyJob;
 import archivecompressor.engine.JobJournal;
 
 import java.io.IOException;
@@ -15,20 +15,21 @@ final class JobCommands {
     static int execute(Cli.Request request, PrintWriter out, PrintWriter err, String version) {
         return switch (request.command()) {
             case ANALYZE -> AnalyzeCommand.execute(request, out, err);
-            case RUN -> initialize(request, out, err, version);
+            case RUN, RESUME -> copy(request, out, err, version);
             case STATUS -> status(request, out, err);
-            case PAUSE, RESUME -> failure(request, out, err, 4, "command_unavailable", "Команда пока не подключена в этой сборке.");
+            case PAUSE -> failure(request, out, err, 4, "command_unavailable", "Команда пока не подключена в этой сборке.");
         };
     }
 
-    private static int initialize(Cli.Request request, PrintWriter out, PrintWriter err, String version) {
+    private static int copy(Cli.Request request, PrintWriter out, PrintWriter err, String version) {
         try {
-            var jobs = request.jobs().orElseThrow();
-            var plan = new ArchivePlanner().analyze(request.input().orElseThrow(), request.output(), jobs);
-            var job = JobJournal.start(plan, request.compression().orElseThrow(), jobs, version);
+            var engine = new CopyJob();
+            var job = request.command() == Cli.Command.RUN
+                    ? engine.start(request.input().orElseThrow(), request.output(), request.compression().orElseThrow(),
+                            request.jobs().orElseThrow(), version)
+                    : engine.resume(request.output());
             printSnapshot(request, out, job);
-            err.println("План сохранён. Выполнение заданий пока не подключено в этой сборке.");
-            return 4;
+            return job.state().equals("completed_with_exceptions") ? 3 : 0;
         } catch (IOException | SecurityException ex) {
             return failure(request, out, err, 4, "job_unavailable", ex.getMessage());
         } catch (SQLException ex) {
@@ -49,8 +50,8 @@ final class JobCommands {
 
     private static void printSnapshot(Cli.Request request, PrintWriter out, JobJournal.Snapshot job) {
         if (request.format() == Cli.Format.TEXT) {
-            out.printf("Задание %s: %s, %d файлов, %d исключений, %d байт.%n",
-                    job.jobId(), job.state(), job.files(), job.issues(), job.sourceBytes());
+            out.printf("Задание %s: %s. Скопировано %d из %d файлов, исключений %d, байт %d.%n",
+                    job.jobId(), job.state(), job.copied(), job.files(), job.issues() + job.errors(), job.processedBytes());
             return;
         }
         Map<String, Object> response = summary(request);
@@ -59,6 +60,9 @@ final class JobCommands {
         response.put("files", job.files());
         response.put("sourceBytes", job.sourceBytes());
         response.put("issues", job.issues());
+        response.put("copied", job.copied());
+        response.put("errors", job.errors());
+        response.put("processedBytes", job.processedBytes());
         out.println(Json.encode(response));
     }
 
