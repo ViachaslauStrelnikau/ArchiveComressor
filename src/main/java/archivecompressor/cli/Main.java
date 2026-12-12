@@ -12,7 +12,10 @@ public final class Main {
         var out = new PrintWriter(System.out, true, StandardCharsets.UTF_8);
         var err = new PrintWriter(System.err, true, StandardCharsets.UTF_8);
         int code = Cli.run(args, out, err, version, (request, stdout, stderr) -> {
-            stderr.println("В этой сборке доступна справка. Выполнение заданий ещё не подключено.");
+            if (request.command() == Cli.Command.ANALYZE) {
+                return AnalyzeCommand.execute(request, stdout, stderr);
+            }
+            stderr.println("Команда пока не подключена в этой сборке.");
             return 4;
         });
         System.exit(code);
