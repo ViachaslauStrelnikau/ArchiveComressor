@@ -38,6 +38,10 @@ public record JobWorkspace(Path destination, Path serviceDirectory) {
         return serviceDirectory.resolve("journal.sqlite");
     }
 
+    public Path report() {
+        return serviceDirectory.resolve("report.csv");
+    }
+
     public Lock lock() throws IOException {
         Files.createDirectories(serviceDirectory.getParent());
         try {

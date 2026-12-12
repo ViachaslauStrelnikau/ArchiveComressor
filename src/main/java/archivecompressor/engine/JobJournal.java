@@ -10,6 +10,7 @@ import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
+import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.UUID;
 
@@ -24,7 +25,7 @@ public final class JobJournal {
     public record Snapshot(String jobId, Path input, Path output, CompressionSettings compression, Parallelism jobs,
                            String state, long sourceBytes, int files, int issues, int copied, int errors,
                            long processedBytes, String engineVersion, Instant createdAt, String runToken,
-                           int queued, int active) {}
+                           int queued, int active, Optional<Path> report) {}
 
     public static Snapshot status(Path output) throws IOException, SQLException {
         return read(JobWorkspace.forDestination(output));
@@ -157,7 +158,8 @@ public final class JobJournal {
                         result.getLong("source_bytes"), result.getInt("files"), result.getInt("issues"),
                         result.getInt("copied"), result.getInt("errors"), result.getLong("processed_bytes"),
                         result.getString("engine_version"), Instant.parse(result.getString("created_at")),
-                        result.getString("run_token"), result.getInt("queued"), result.getInt("active"));
+                        result.getString("run_token"), result.getInt("queued"), result.getInt("active"),
+                        Files.isRegularFile(workspace.report(), NOFOLLOW_LINKS) ? Optional.of(workspace.report()) : Optional.empty());
             }
         }
     }
