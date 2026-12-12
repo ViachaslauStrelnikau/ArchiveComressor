@@ -1,0 +1,151 @@
+package archivecompressor.engine;
+
+import javax.imageio.ImageIO;
+import java.awt.image.BufferedImage;
+import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.List;
+import java.util.Optional;
+import java.util.regex.Pattern;
+
+final class JpegCalibration {
+    private static final List<Integer> QUALITIES = List.of(80, 82, 84);
+    private static final double SCORE_FLOOR = 79.15;
+    private static final String ENCODER_SHA256 = "f89af03898d066662e1715a4491ff2c81403f776cc88359020e5f7a1ea9f64c7";
+    private static final String METRIC_SHA256 = "6992794debd26006dfd38b5a1d55e8b540da445d56113ad377b6443f7c97db20";
+    private static final Pattern SCORE = Pattern.compile("-?[0-9]+(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?");
+    private static final Duration TIMEOUT = Duration.ofMinutes(10);
+
+    record Measured(int quality, long bytes, double score) {}
+
+    private final Path encoder;
+    private final Path metric;
+
+    private JpegCalibration(Path encoder, Path metric) {
+        this.encoder = encoder;
+        this.metric = metric;
+    }
+
+    static JpegCalibration open(Path encoder, Path metric) throws IOException {
+        if (!encoder.isAbsolute() || !metric.isAbsolute() || !VerifiedCopy.hash(encoder).equals(ENCODER_SHA256)
+                || !VerifiedCopy.hash(metric).equals(METRIC_SHA256)) {
+            throw new IOException("Сборки кодировщика и метрики отличаются от калибровочных.");
+        }
+        return new JpegCalibration(encoder, metric);
+    }
+
+    Optional<Measured> measure(Path copy, Path work) throws IOException {
+        // The calibration has no access to the job's publication path.
+        List<String> metadata = ImageMetadata.jpeg(copy);
+        var sourceHeader = JpegMarkers.source(copy);
+        if (!sourceHeader.color()) {
+            throw new VerifiedCopy.CopyFailure("jpeg_unsupported_color", copy);
+        }
+        BufferedImage original = LosslessImage.decode(copy, true);
+        long sourceBytes = Files.size(copy);
+        long pixels = (long) original.getWidth() * original.getHeight();
+        long remaining = Files.getFileStore(work).getUsableSpace() - 8 * pixels;
+        if (remaining < 0 || remaining / 4 < sourceBytes) {
+            throw new VerifiedCopy.CopyFailure("jpeg_insufficient_temporary_space", copy);
+        }
+        Path scratch = Files.createTempDirectory(work, "jpeg-metric-");
+        Path stagedSource = scratch.resolve("source.jpg");
+        Path reference = scratch.resolve("reference.png");
+        Path encoded = scratch.resolve("encoded.jpg");
+        Path candidate = scratch.resolve("candidate.jpg");
+        Path normalized = scratch.resolve("candidate.png");
+        try {
+            Files.copy(copy, stagedSource);
+            normalize(original, sourceHeader.orientation(), reference);
+            Measured best = null;
+            for (int quality : QUALITIES) {
+                var result = ToolProcess.run(encoder, List.of("source.jpg", "encoded.jpg", "-q", String.valueOf(quality)), scratch, TIMEOUT);
+                if (result.exitCode() != 0) {
+                    throw new VerifiedCopy.CopyFailure("jpeg_encoder_failed", copy);
+                }
+                try {
+                    JpegMarkers.restore(sourceHeader, encoded, candidate);
+                    long bytes = Files.size(candidate);
+                    if (!smallEnough(sourceBytes, bytes) || best != null && bytes >= best.bytes()
+                            || !metadata.equals(ImageMetadata.jpeg(candidate))) {
+                        continue;
+                    }
+                    var decoded = LosslessImage.decode(candidate, true);
+                    if (original.getWidth() != decoded.getWidth() || original.getHeight() != decoded.getHeight()) {
+                        continue;
+                    }
+                    normalize(decoded, sourceHeader.orientation(), normalized);
+                    var comparison = ToolProcess.run(metric, List.of("reference.png", "candidate.png"), scratch, TIMEOUT);
+                    if (comparison.exitCode() != 0 || comparison.stdout().truncated()) {
+                        throw new VerifiedCopy.CopyFailure("jpeg_metric_failed", copy);
+                    }
+                    double score = parseScore(comparison.stdout().text());
+                    if (acceptable(sourceBytes, bytes, score)) {
+                        best = new Measured(quality, bytes, score);
+                    }
+                } finally {
+                    Files.deleteIfExists(encoded);
+                    Files.deleteIfExists(candidate);
+                    Files.deleteIfExists(normalized);
+                }
+            }
+            return Optional.ofNullable(best);
+        } finally {
+            Files.deleteIfExists(stagedSource);
+            Files.deleteIfExists(reference);
+            Files.deleteIfExists(encoded);
+            Files.delete(scratch);
+        }
+    }
+
+    static boolean acceptable(long source, long candidate, double score) {
+        return smallEnough(source, candidate) && Double.isFinite(score) && score >= SCORE_FLOOR && score <= 100;
+    }
+
+    private static boolean smallEnough(long source, long candidate) {
+        return source > 0 && candidate > 0 && candidate <= source - Math.ceilDiv(source, 10);
+    }
+
+    static double parseScore(String stdout) throws IOException {
+        String text = stdout.strip();
+        if (!SCORE.matcher(text).matches()) {
+            throw new IOException("Утилита не вернула единственный балл SSIMULACRA2.");
+        }
+        return Double.parseDouble(text);
+    }
+
+    static void normalize(BufferedImage original, int orientation, Path output) throws IOException {
+        int width = original.getWidth();
+        int height = original.getHeight();
+        boolean rotated = orientation >= 5;
+        var srgb = new BufferedImage(rotated ? height : width, rotated ? width : height, BufferedImage.TYPE_INT_RGB);
+        int[] row = new int[width];
+        for (int y = 0; y < height; y++) {
+            if (Thread.currentThread().isInterrupted()) {
+                throw new InterruptedIOException("JPEG normalization interrupted");
+            }
+            original.getRGB(0, y, width, 1, row, 0, width);
+            for (int x = 0; x < width; x++) {
+                int targetX = switch (orientation) {
+                    case 2, 3 -> width - 1 - x;
+                    case 5, 8 -> y;
+                    case 6, 7 -> height - 1 - y;
+                    default -> x;
+                };
+                int targetY = switch (orientation) {
+                    case 3, 4 -> height - 1 - y;
+                    case 5, 6 -> x;
+                    case 7, 8 -> width - 1 - x;
+                    default -> y;
+                };
+                srgb.setRGB(targetX, targetY, row[x]);
+            }
+        }
+        if (!ImageIO.write(srgb, "PNG", output.toFile())) {
+            throw new IOException("Нет кодировщика PNG для проверки JPEG.");
+        }
+    }
+}
