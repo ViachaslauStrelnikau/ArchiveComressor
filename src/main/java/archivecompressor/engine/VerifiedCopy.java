@@ -135,13 +135,29 @@ final class VerifiedCopy {
         return state;
     }
 
+    static String sourceHash(Path input, ArchivePlan.FileTask expected) throws IOException {
+        Path original = destination(input, expected.relativePath(), false);
+        var first = validateSource(original, expected);
+        String hash = hash(original);
+        if (!Objects.equals(first.fileKey(), validateSource(original, expected).fileKey())) {
+            throw new CopyFailure("source_changed", original);
+        }
+        return hash;
+    }
+
     static void publish(Path temporary, Path output) throws IOException {
         if (Files.exists(output, NOFOLLOW_LINKS)) {
             throw new CopyFailure("output_conflict", output);
         }
         var storage = Files.getFileStore(output.getParent());
+        var stagingStorage = Files.getFileStore(temporary);
         if (!System.getProperty("os.name").startsWith("Windows") || output.toString().startsWith("\\\\")
-                || !storage.type().equalsIgnoreCase("NTFS") || !storage.equals(Files.getFileStore(temporary))) {
+                || !storage.type().equalsIgnoreCase("NTFS") || !stagingStorage.type().equalsIgnoreCase("NTFS")) {
+            throw new CopyFailure("unsupported_publication_volume", output);
+        }
+        // Windows reports long paths with an extended drive prefix, which changes FileStore.equals.
+        if (!storage.equals(stagingStorage) && (!output.getRoot().equals(temporary.getRoot())
+                || !storage.getAttribute("volume:vsn").equals(stagingStorage.getAttribute("volume:vsn")))) {
             throw new CopyFailure("unsupported_publication_volume", output);
         }
         try {

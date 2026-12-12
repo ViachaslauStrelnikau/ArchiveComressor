@@ -99,8 +99,9 @@ final class JobCommands {
 
     private static void printSnapshot(Cli.Request request, PrintWriter out, JobJournal.Snapshot job, Long durationMillis) {
         if (request.format() == Cli.Format.TEXT) {
-            out.printf("Задание %s: %s. Скопировано %d из %d файлов, исключений %d, байт %d.%n",
-                    job.jobId(), job.state(), job.copied(), job.files(), job.issues() + job.errors(), job.processedBytes());
+            out.printf("Задание %s: %s. Скопировано %d, в ZIP %d, всего %d файлов, исключений %d, байт %d.%n",
+                    job.jobId(), job.state(), job.copied(), job.archived(), job.files(),
+                    job.issues() + job.errors(), job.processedBytes());
             out.printf("В работе: %d. В очереди: %d.%n", job.active(), job.queued());
             job.report().ifPresent(path -> out.println("Отчёт: " + path));
             return;
@@ -112,6 +113,7 @@ final class JobCommands {
         response.put("sourceBytes", job.sourceBytes());
         response.put("issues", job.issues());
         response.put("copied", job.copied());
+        response.put("archived", job.archived());
         response.put("errors", job.errors());
         response.put("processedBytes", job.processedBytes());
         response.put("queued", job.queued());

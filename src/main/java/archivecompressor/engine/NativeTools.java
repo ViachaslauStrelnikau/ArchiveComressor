@@ -44,7 +44,7 @@ final class NativeTools {
         return Map.copyOf(versions);
     }
 
-    private static String probe(Path root, Tool tool) throws InterruptedIOException {
+    static String probe(Path root, Tool tool) throws InterruptedIOException {
         try {
             var result = ToolProcess.run(root.resolve(tool.executable), tool.probe, root, Duration.ofSeconds(5));
             String output = result.stdout().text() + "\n" + result.stderr().text();

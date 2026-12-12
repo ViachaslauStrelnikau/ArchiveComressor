@@ -25,20 +25,35 @@ final class JobReport {
             try (var writer = Files.newBufferedWriter(temporary, StandardCharsets.UTF_8);
                  var statement = connection.createStatement();
                  var rows = statement.executeQuery("""
-                         SELECT input_path, output_path, size, state, output_hash, error_code FROM task
+                         SELECT task.input_path, task.output_path, task.size, task.state, task.output_hash, task.error_code,
+                                archive.output_path AS archive_path,
+                                CASE WHEN task.ordinal = (SELECT MIN(member.ordinal) FROM task member
+                                                          WHERE member.archive_ref = archive.id)
+                                     THEN archive.result_bytes END AS result_bytes,
+                                CASE WHEN task.ordinal = (SELECT MIN(member.ordinal) FROM task member
+                                                          WHERE member.archive_ref = archive.id)
+                                     THEN archive.source_bytes - archive.result_bytes END AS saved_bytes,
+                                CASE WHEN archive.id IS NOT NULL THEN (SELECT version FROM tool WHERE name = '7z')
+                                     END AS tool_version
+                         FROM task LEFT JOIN zip_group archive ON archive.id = task.archive_ref AND task.state = 'archived'
                          UNION ALL
-                         SELECT path, NULL, NULL, 'excluded', NULL, reason FROM issue
+                         SELECT path, NULL, NULL, 'excluded', NULL, reason, NULL, NULL, NULL, NULL FROM issue
                          ORDER BY input_path
                          """)) {
                 writer.write('\ufeff');
                 writer.write(row("Исходный путь", "Путь результата", "Исходных байт", "Действие",
-                        "Причина", "SHA-256", "Версия"));
+                        "Причина", "SHA-256", "Версия", "Байт в ZIP", "Экономия ZIP, байт", "Версия инструмента"));
                 while (rows.next()) {
                     String state = rows.getString("state");
-                    boolean copied = state.equals("copied");
-                    writer.write(row(rows.getString("input_path"), copied ? rows.getString("output_path") : null,
+                    String archive = rows.getString("archive_path");
+                    boolean completed = state.equals("copied") || archive != null;
+                    String input = rows.getString("input_path");
+                    String output = archive == null ? rows.getString("output_path")
+                            : archive + "#" + Path.of(input).getFileName();
+                    writer.write(row(input, completed ? output : null,
                             rows.getString("size"), state, rows.getString("error_code"),
-                            copied ? rows.getString("output_hash") : null, version));
+                            completed ? rows.getString("output_hash") : null, version,
+                            rows.getString("result_bytes"), rows.getString("saved_bytes"), rows.getString("tool_version")));
                 }
             }
             Files.move(temporary, target, ATOMIC_MOVE, REPLACE_EXISTING);

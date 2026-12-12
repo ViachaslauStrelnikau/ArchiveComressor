@@ -56,7 +56,7 @@ final class JournalTasks {
 
     void update(Task task, String state, String hash, String error) throws SQLException {
         try (var statement = connection.prepareStatement("""
-                UPDATE task SET state = ?, output_hash = ?, error_code = ? WHERE ordinal = ? AND state = ?
+                UPDATE task SET state = ?, output_hash = ?, error_code = COALESCE(?, error_code) WHERE ordinal = ? AND state = ?
                 """)) {
             statement.setString(1, state);
             statement.setString(2, hash);

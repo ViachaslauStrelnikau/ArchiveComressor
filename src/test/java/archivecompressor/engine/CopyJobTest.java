@@ -45,6 +45,18 @@ class CopyJobTest {
     }
 
     @Test
+    void publishesToLongLocalPathOnTheSameVolume() throws Exception {
+        Path pending = Files.writeString(temporary.resolve("pending.part"), "verified");
+        Path parent = Files.createDirectories(temporary.resolve("а".repeat(145)).resolve("б".repeat(108)));
+        Path result = parent.resolve("результат.txt");
+
+        VerifiedCopy.publish(pending, result);
+
+        assertEquals("verified", Files.readString(result));
+        assertFalse(Files.exists(pending));
+    }
+
+    @Test
     void resumesIfProcessStoppedBeforePublication() throws Exception {
         var workspace = preparePublication();
         Path pending = Files.createDirectory(workspace.serviceDirectory().resolve("pending")).resolve("1.part");

@@ -123,7 +123,11 @@ public final class CopyJob {
             resetStaging(journal, stage);
             var ready = JobJournal.read(workspace);
             events.accept(new JobEvent.Started(ready.jobId(), ready.queued()));
-            String pending = drain(journal, roots, stage, jobs, cancellation, stored.jobId());
+            String pending = new ZipPass(new ZipJournal(connection), journal, roots, stage, events, stored.jobId())
+                    .run(stored.tools().get(NativeTools.Tool.SEVEN_ZIP.key), cancellation);
+            if (pending == null) {
+                pending = drain(journal, roots, stage, jobs, cancellation, stored.jobId());
+            }
             var latest = JobJournal.read(workspace);
             JobReport.write(workspace, connection, stored.engineVersion());
             journal.state(pending != null ? pending

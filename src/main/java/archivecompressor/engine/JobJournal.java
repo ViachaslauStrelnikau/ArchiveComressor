@@ -19,7 +19,7 @@ import java.util.UUID;
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 
 public final class JobJournal {
-    private static final int SCHEMA_VERSION = 4;
+    private static final int SCHEMA_VERSION = 5;
     private static final int BUSY_TIMEOUT_MS = 5000;
 
     private JobJournal() {}
@@ -27,7 +27,7 @@ public final class JobJournal {
     public record Snapshot(String jobId, Path input, Path output, CompressionSettings compression, Parallelism jobs,
                            String state, long sourceBytes, int files, int issues, int copied, int errors,
                            long processedBytes, String engineVersion, Instant createdAt, String runToken,
-                           int queued, int active, Optional<Path> report, Map<String, String> tools) {}
+                           int queued, int active, Optional<Path> report, Map<String, String> tools, int archived) {}
 
     public static Snapshot status(Path output) throws IOException, SQLException {
         return read(JobWorkspace.forDestination(output));
@@ -52,6 +52,9 @@ public final class JobJournal {
                 insertJob(connection, plan, compression, jobs, version);
                 insertPlan(connection, plan);
                 insertTools(connection, tools);
+                if (!tools.isEmpty()) {
+                    new ZipJournal(connection).plan(plan);
+                }
                 connection.commit();
             }
             Files.move(pending, workspace.journal());
@@ -101,7 +104,10 @@ public final class JobJournal {
                         statement.execute("ALTER TABLE job ADD COLUMN run_token TEXT");
                         statement.execute("ALTER TABLE job ADD COLUMN pause_token TEXT");
                     }
-                    statement.execute("CREATE TABLE tool (name TEXT PRIMARY KEY, version TEXT NOT NULL)");
+                    if (schema <= 3) {
+                        statement.execute("CREATE TABLE tool (name TEXT PRIMARY KEY, version TEXT NOT NULL)");
+                    }
+                    ZipJournal.createSchema(statement);
                     statement.execute("PRAGMA user_version = " + SCHEMA_VERSION);
                     connection.commit();
                     connection.setAutoCommit(true);
@@ -143,6 +149,8 @@ public final class JobJournal {
             int schema = schemaVersion(connection);
             Map<String, String> tools = schema >= 4 ? readTools(connection) : Map.of();
             String tokenColumn = schema >= 3 ? "run_token" : "NULL AS run_token";
+            String zipQueued = schema >= 5 ? "(SELECT COUNT(*) FROM zip_group WHERE state = 'queued')" : "0";
+            String zipActivity = schema >= 5 ? "(SELECT COUNT(*) FROM zip_group WHERE state IN ('staging', 'publishing'))" : "0";
             try (var statement = connection.createStatement();
                  var result = statement.executeQuery("""
                      SELECT job_id, input_path, output_path, jpeg_quality, video_quality, job_limit, state,
@@ -151,11 +159,12 @@ public final class JobJournal {
                             (SELECT COUNT(*) FROM issue) AS issues,
                             (SELECT COUNT(*) FROM task WHERE state = 'copied') AS copied,
                             (SELECT COUNT(*) FROM task WHERE state = 'failed') AS errors,
-                            (SELECT COUNT(*) FROM task WHERE state = 'queued') AS queued,
-                            (SELECT COUNT(*) FROM task WHERE state IN ('staging', 'publishing')) AS active,
-                            (SELECT COALESCE(SUM(size), 0) FROM task WHERE state = 'copied') AS processed_bytes
+                            (SELECT COUNT(*) FROM task WHERE state = 'queued') + %s AS queued,
+                            (SELECT COUNT(*) FROM task WHERE state IN ('staging', 'publishing')) + %s AS active,
+                            (SELECT COUNT(*) FROM task WHERE state = 'archived') AS archived,
+                            (SELECT COALESCE(SUM(size), 0) FROM task WHERE state IN ('copied', 'archived')) AS processed_bytes
                      FROM job WHERE singleton = 1
-                     """.formatted(tokenColumn))) {
+                     """.formatted(tokenColumn, zipQueued, zipActivity))) {
                 if (!result.next()) {
                     throw new IOException("В журнале отсутствует сохранённое задание.");
                 }
@@ -172,7 +181,7 @@ public final class JobJournal {
                         result.getString("engine_version"), Instant.parse(result.getString("created_at")),
                         result.getString("run_token"), result.getInt("queued"), result.getInt("active"),
                         Files.isRegularFile(workspace.report(), NOFOLLOW_LINKS) ? Optional.of(workspace.report()) : Optional.empty(),
-                        tools);
+                        tools, result.getInt("archived"));
             }
         }
     }
@@ -241,6 +250,7 @@ public final class JobJournal {
             statement.execute("CREATE TABLE directory (ordinal INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE)");
             statement.execute("CREATE TABLE issue (ordinal INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, reason TEXT NOT NULL)");
             statement.execute("CREATE TABLE tool (name TEXT PRIMARY KEY, version TEXT NOT NULL)");
+            ZipJournal.createSchema(statement);
         }
     }
 
