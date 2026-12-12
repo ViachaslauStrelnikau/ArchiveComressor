@@ -29,14 +29,19 @@ final class JournalTasks {
     }
 
     List<Task> page(String state, long after, int limit) throws SQLException {
+        return page(state, after, limit, Long.MAX_VALUE);
+    }
+
+    List<Task> page(String state, long after, int limit, long maximumSize) throws SQLException {
         List<Task> result = new ArrayList<>();
         try (var statement = connection.prepareStatement("""
                 SELECT ordinal, input_path, output_path, size, modified, category, state, output_hash
-                FROM task WHERE state = ? AND ordinal > ? ORDER BY ordinal LIMIT ?
+                FROM task WHERE state = ? AND ordinal > ? AND size <= ? ORDER BY ordinal LIMIT ?
                 """)) {
             statement.setString(1, state);
             statement.setLong(2, after);
-            statement.setInt(3, limit);
+            statement.setLong(3, maximumSize);
+            statement.setInt(4, limit);
             try (var rows = statement.executeQuery()) {
                 while (rows.next()) {
                     var file = new ArchivePlan.FileTask(Path.of(rows.getString("input_path")), Path.of(rows.getString("output_path")),
@@ -70,6 +75,25 @@ final class JournalTasks {
             if (statement.executeUpdate() != 1) {
                 throw new SQLException("Job row is unavailable");
             }
+        }
+    }
+
+    void startRun(Parallelism jobs) throws SQLException {
+        try (var statement = connection.prepareStatement("""
+                UPDATE job SET state = 'running', run_token = ?, pause_token = NULL, job_limit = ? WHERE singleton = 1
+                """)) {
+            statement.setString(1, java.util.UUID.randomUUID().toString());
+            statement.setObject(2, jobs.limit().isPresent() ? jobs.limit().getAsInt() : null);
+            if (statement.executeUpdate() != 1) {
+                throw new SQLException("Job row is unavailable");
+            }
+        }
+    }
+
+    boolean pauseRequested() throws SQLException {
+        try (var statement = connection.createStatement();
+             var row = statement.executeQuery("SELECT run_token = pause_token FROM job WHERE singleton = 1")) {
+            return row.next() && row.getBoolean(1);
         }
     }
 

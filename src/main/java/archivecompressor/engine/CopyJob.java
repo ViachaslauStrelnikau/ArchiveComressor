@@ -4,14 +4,59 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
+import java.util.Optional;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorCompletionService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 
 public final class CopyJob {
     private static final int PAGE_SIZE = 64;
+    private static final int DISK_COPY_LIMIT = 2;
+    private final Stager stager;
+    private final Space space;
+
+    @FunctionalInterface
+    interface Stager {
+        String stage(Path input, ArchivePlan.FileTask file, Path temporary) throws IOException;
+    }
+
+    @FunctionalInterface
+    interface Space {
+        long usableBytes(Path stage) throws IOException;
+    }
+
+    public static final class Cancellation {
+        private final AtomicBoolean stopped = new AtomicBoolean();
+
+        public void stop() {
+            stopped.set(true);
+        }
+
+        boolean stopped() {
+            return stopped.get();
+        }
+    }
+
+    public CopyJob() {
+        this(VerifiedCopy::stage, path -> Files.getFileStore(path).getUsableSpace());
+    }
+
+    CopyJob(Stager stager, Space space) {
+        this.stager = stager;
+        this.space = space;
+    }
 
     public JobJournal.Snapshot start(Path input, Path output, CompressionSettings compression, Parallelism jobs, String version)
             throws IOException, SQLException {
+        return start(input, output, compression, jobs, version, new Cancellation());
+    }
+
+    public JobJournal.Snapshot start(Path input, Path output, CompressionSettings compression, Parallelism jobs, String version,
+                                     Cancellation cancellation) throws IOException, SQLException {
         ArchivePlan plan = new ArchivePlanner().analyze(input, output, jobs);
         JobWorkspace workspace = JobWorkspace.forDestination(plan.paths().output());
         if (!workspace.destination().equals(plan.paths().output())) {
@@ -19,11 +64,16 @@ public final class CopyJob {
         }
         try (var ignored = workspace.lock()) {
             JobJournal.initialize(workspace, plan, compression, jobs, version);
-            return execute(workspace);
+            return execute(workspace, jobs, cancellation);
         }
     }
 
     public JobJournal.Snapshot resume(Path output) throws IOException, SQLException {
+        return resume(output, Optional.empty(), new Cancellation());
+    }
+
+    public JobJournal.Snapshot resume(Path output, Optional<Parallelism> jobs, Cancellation cancellation)
+            throws IOException, SQLException {
         JobWorkspace workspace = JobWorkspace.forDestination(output);
         JobJournal.status(output);
         try (var ignored = workspace.lock()) {
@@ -31,11 +81,12 @@ public final class CopyJob {
             if (stored.state().startsWith("completed")) {
                 throw new IOException("Задание уже завершено.");
             }
-            return execute(workspace);
+            return execute(workspace, jobs.orElse(stored.jobs()), cancellation);
         }
     }
 
-    private JobJournal.Snapshot execute(JobWorkspace workspace) throws IOException, SQLException {
+    private JobJournal.Snapshot execute(JobWorkspace workspace, Parallelism jobs, Cancellation cancellation)
+            throws IOException, SQLException {
         var stored = JobJournal.read(workspace);
         var roots = ArchivePaths.resolve(stored.input(), stored.output());
         if (!roots.input().equals(stored.input()) || !roots.output().equals(workspace.destination())) {
@@ -43,7 +94,7 @@ public final class CopyJob {
         }
         try (var connection = JobJournal.openForExecution(workspace)) {
             var journal = new JournalTasks(connection);
-            journal.state("running");
+            journal.startRun(jobs);
             Path stage = workspace.serviceDirectory().resolve("pending");
             VerifiedCopy.ensureDirectory(workspace.serviceDirectory(), Path.of("pending"), true);
             for (Path directory : journal.directories()) {
@@ -55,13 +106,11 @@ public final class CopyJob {
             }
             reconcile(journal, roots.output(), stage, "copied");
             reconcile(journal, roots.output(), stage, "publishing");
-            for (var batch = journal.page("queued", 0, PAGE_SIZE); !batch.isEmpty(); batch = journal.page("queued", 0, PAGE_SIZE)) {
-                for (var task : batch) {
-                    copy(journal, roots, stage, task);
-                }
-            }
+            resetStaging(journal, stage);
+            String pending = drain(journal, roots, stage, jobs, cancellation);
             var latest = JobJournal.read(workspace);
-            journal.state(latest.errors() > 0 || latest.issues() > 0 ? "completed_with_exceptions" : "completed");
+            journal.state(pending != null ? pending
+                    : latest.errors() > 0 || latest.issues() > 0 ? "completed_with_exceptions" : "completed");
         }
         return JobJournal.read(workspace);
     }
@@ -96,21 +145,115 @@ public final class CopyJob {
         }
     }
 
-    private static void copy(JournalTasks journal, ArchivePaths roots, Path stage, JournalTasks.Task queued) throws SQLException {
-        Path temporary = part(stage, queued);
-        var current = queued;
+    private String drain(JournalTasks journal, ArchivePaths roots, Path stage, Parallelism jobs, Cancellation cancellation)
+            throws IOException, SQLException {
+        int limit = workerLimit(jobs);
+        int active = 0;
+        long reserved = 0;
+        boolean pausing = false;
+        try (var pool = Executors.newFixedThreadPool(limit)) {
+            var results = new ExecutorCompletionService<Staging>(pool);
+            while (!cancellation.stopped()) {
+                if (!pausing && journal.pauseRequested()) {
+                    pausing = true;
+                    journal.state("pausing");
+                }
+                while (!pausing && !cancellation.stopped() && active < limit) {
+                    if (journal.pauseRequested()) {
+                        pausing = true;
+                        journal.state("pausing");
+                        break;
+                    }
+                    var eligible = journal.page("queued", 0, 1, Math.max(0, space.usableBytes(stage) - reserved));
+                    if (eligible.isEmpty()) {
+                        break;
+                    }
+                    var task = eligible.getFirst();
+                    journal.update(task, "staging", null, null);
+                    var claimed = new JournalTasks.Task(task.ordinal(), task.file(), "staging", null);
+                    results.submit(() -> prepare(roots, stage, claimed));
+                    active++;
+                    reserved += task.file().size();
+                }
+                if (active == 0) {
+                    if (cancellation.stopped()) {
+                        break;
+                    }
+                    return journal.page("queued", 0, 1).isEmpty() ? null : "paused";
+                }
+                try {
+                    var ready = results.poll(100, TimeUnit.MILLISECONDS);
+                    if (ready != null && !cancellation.stopped()) {
+                        Staging result = ready.get();
+                        active--;
+                        reserved -= result.task().file().size();
+                        boolean insufficientSpace = result.error() != null
+                                && !(result.error() instanceof VerifiedCopy.CopyFailure)
+                                && space.usableBytes(stage) < result.task().file().size();
+                        if (insufficientSpace) {
+                            removePart(part(stage, result.task()));
+                            journal.update(result.task(), "queued", null, null);
+                            pausing = true;
+                            journal.state("pausing");
+                        } else {
+                            publish(journal, roots, stage, result);
+                        }
+                    }
+                } catch (InterruptedException ex) {
+                    cancellation.stop();
+                    Thread.currentThread().interrupt();
+                } catch (ExecutionException ex) {
+                    throw new IOException("Сбой исполнителя.", ex.getCause());
+                }
+            }
+            pool.shutdownNow();
+        }
+        resetStaging(journal, stage);
+        return "stopped";
+    }
+
+    private static int workerLimit(Parallelism requested) {
+        int cpu = Math.max(1, Runtime.getRuntime().availableProcessors() - 1);
+        long memory = Math.max(1, Runtime.getRuntime().maxMemory() / (4L * 1024 * 1024));
+        return (int) Math.min(Math.min(cpu, memory), Math.min(DISK_COPY_LIMIT, requested.limit().orElse(cpu)));
+    }
+
+    private static void resetStaging(JournalTasks journal, Path stage) throws IOException, SQLException {
+        for (var batch = journal.page("staging", 0, PAGE_SIZE); !batch.isEmpty(); batch = journal.page("staging", 0, PAGE_SIZE)) {
+            for (var task : batch) {
+                removePart(part(stage, task));
+                journal.update(task, "queued", null, null);
+            }
+        }
+    }
+
+    private Staging prepare(ArchivePaths roots, Path stage, JournalTasks.Task task) {
+        Path temporary = part(stage, task);
         try {
             VerifiedCopy.requireDirectory(stage);
             removePart(temporary);
-            Path target = VerifiedCopy.destination(roots.output(), queued.file().outputPath(), false);
+            Path target = VerifiedCopy.destination(roots.output(), task.file().outputPath(), false);
             if (Files.exists(target, NOFOLLOW_LINKS)) {
                 throw new VerifiedCopy.CopyFailure("output_conflict", target);
             }
-            String hash = VerifiedCopy.stage(roots.input(), queued.file(), temporary);
-            journal.update(current, "publishing", hash, null);
-            current = new JournalTasks.Task(queued.ordinal(), queued.file(), "publishing", hash);
+            return new Staging(task, stager.stage(roots.input(), task.file(), temporary), null);
+        } catch (IOException ex) {
+            return new Staging(task, null, ex);
+        }
+    }
+
+    private static void publish(JournalTasks journal, ArchivePaths roots, Path stage, Staging result) throws SQLException {
+        var current = result.task();
+        Path temporary = part(stage, current);
+        try {
+            if (result.error() != null) {
+                throw result.error();
+            }
+            Path target = VerifiedCopy.destination(roots.output(), current.file().outputPath(), false);
+            journal.update(current, "publishing", result.hash(), null);
+            current = new JournalTasks.Task(current.ordinal(), current.file(), "publishing", result.hash());
             VerifiedCopy.publish(temporary, target);
-            journal.update(current, "copied", hash, null);
+            journal.update(current, "copied", result.hash(), null);
         } catch (IOException ex) {
             journal.update(current, "failed", current.outputHash(), errorCode(ex));
             try {
@@ -120,6 +263,8 @@ public final class CopyJob {
             }
         }
     }
+
+    private record Staging(JournalTasks.Task task, String hash, IOException error) {}
 
     private static Path part(Path stage, JournalTasks.Task task) {
         return stage.resolve(task.ordinal() + ".part");

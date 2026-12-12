@@ -16,14 +16,15 @@ import java.util.UUID;
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 
 public final class JobJournal {
-    private static final int SCHEMA_VERSION = 2;
+    private static final int SCHEMA_VERSION = 3;
     private static final int BUSY_TIMEOUT_MS = 5000;
 
     private JobJournal() {}
 
     public record Snapshot(String jobId, Path input, Path output, CompressionSettings compression, Parallelism jobs,
                            String state, long sourceBytes, int files, int issues, int copied, int errors,
-                           long processedBytes, String engineVersion, Instant createdAt) {}
+                           long processedBytes, String engineVersion, Instant createdAt, String runToken,
+                           int queued, int active) {}
 
     public static Snapshot status(Path output) throws IOException, SQLException {
         return read(JobWorkspace.forDestination(output));
@@ -79,19 +80,16 @@ public final class JobJournal {
         requireJournal(workspace);
         Connection connection = connect(workspace.journal(), false);
         try {
-            int schema;
-            try (var statement = connection.createStatement();
-                 var row = statement.executeQuery("PRAGMA user_version")) {
-                if (!row.next()) {
-                    throw new SQLException("Не удалось прочитать версию журнала.");
-                }
-                schema = row.getInt(1);
-            }
-            if (schema == 1) {
+            int schema = schemaVersion(connection);
+            if (schema == 1 || schema == 2) {
                 connection.setAutoCommit(false);
                 try (var statement = connection.createStatement()) {
-                    statement.execute("ALTER TABLE task ADD COLUMN output_hash TEXT");
-                    statement.execute("ALTER TABLE task ADD COLUMN error_code TEXT");
+                    if (schema == 1) {
+                        statement.execute("ALTER TABLE task ADD COLUMN output_hash TEXT");
+                        statement.execute("ALTER TABLE task ADD COLUMN error_code TEXT");
+                    }
+                    statement.execute("ALTER TABLE job ADD COLUMN run_token TEXT");
+                    statement.execute("ALTER TABLE job ADD COLUMN pause_token TEXT");
                     statement.execute("PRAGMA user_version = " + SCHEMA_VERSION);
                     connection.commit();
                     connection.setAutoCommit(true);
@@ -110,6 +108,16 @@ public final class JobJournal {
         }
     }
 
+    private static int schemaVersion(Connection connection) throws SQLException {
+        try (var statement = connection.createStatement();
+             var row = statement.executeQuery("PRAGMA user_version")) {
+            if (!row.next()) {
+                throw new SQLException("Не удалось прочитать версию журнала.");
+            }
+            return row.getInt(1);
+        }
+    }
+
     private static void requireJournal(JobWorkspace workspace) throws IOException {
         if (!Files.isRegularFile(workspace.journal(), NOFOLLOW_LINKS)) {
             throw new IOException("Журнал задания отсутствует для назначения: " + workspace.destination());
@@ -119,32 +127,38 @@ public final class JobJournal {
 
     static Snapshot read(JobWorkspace workspace) throws IOException, SQLException {
         requireJournal(workspace);
-        try (var connection = connect(workspace.journal(), true);
-             var statement = connection.createStatement();
-             var result = statement.executeQuery("""
+        try (var connection = connect(workspace.journal(), true)) {
+            int schema = schemaVersion(connection);
+            String tokenColumn = schema >= 3 ? "run_token" : "NULL AS run_token";
+            try (var statement = connection.createStatement();
+                 var result = statement.executeQuery("""
                      SELECT job_id, input_path, output_path, jpeg_quality, video_quality, job_limit, state,
-                            source_bytes, engine_version, created_at,
+                            source_bytes, engine_version, created_at, %s,
                             (SELECT COUNT(*) FROM task) AS files,
                             (SELECT COUNT(*) FROM issue) AS issues,
                             (SELECT COUNT(*) FROM task WHERE state = 'copied') AS copied,
                             (SELECT COUNT(*) FROM task WHERE state = 'failed') AS errors,
+                            (SELECT COUNT(*) FROM task WHERE state = 'queued') AS queued,
+                            (SELECT COUNT(*) FROM task WHERE state IN ('staging', 'publishing')) AS active,
                             (SELECT COALESCE(SUM(size), 0) FROM task WHERE state = 'copied') AS processed_bytes
                      FROM job WHERE singleton = 1
-                     """)) {
-            if (!result.next()) {
-                throw new IOException("В журнале отсутствует сохранённое задание.");
+                     """.formatted(tokenColumn))) {
+                if (!result.next()) {
+                    throw new IOException("В журнале отсутствует сохранённое задание.");
+                }
+                Path output = Path.of(result.getString("output_path"));
+                if (!output.equals(workspace.destination())) {
+                    throw new IOException("Журнал относится к другой папке назначения.");
+                }
+                var compression = new CompressionSettings(nullableInt(result, "jpeg_quality"),
+                        CompressionSettings.VideoQuality.valueOf(result.getString("video_quality")));
+                return new Snapshot(result.getString("job_id"), Path.of(result.getString("input_path")), output, compression,
+                        new Parallelism(nullableInt(result, "job_limit")), result.getString("state"),
+                        result.getLong("source_bytes"), result.getInt("files"), result.getInt("issues"),
+                        result.getInt("copied"), result.getInt("errors"), result.getLong("processed_bytes"),
+                        result.getString("engine_version"), Instant.parse(result.getString("created_at")),
+                        result.getString("run_token"), result.getInt("queued"), result.getInt("active"));
             }
-            Path output = Path.of(result.getString("output_path"));
-            if (!output.equals(workspace.destination())) {
-                throw new IOException("Журнал относится к другой папке назначения.");
-            }
-            var compression = new CompressionSettings(nullableInt(result, "jpeg_quality"),
-                    CompressionSettings.VideoQuality.valueOf(result.getString("video_quality")));
-            return new Snapshot(result.getString("job_id"), Path.of(result.getString("input_path")), output, compression,
-                    new Parallelism(nullableInt(result, "job_limit")), result.getString("state"),
-                    result.getLong("source_bytes"), result.getInt("files"), result.getInt("issues"),
-                    result.getInt("copied"), result.getInt("errors"), result.getLong("processed_bytes"),
-                    result.getString("engine_version"), Instant.parse(result.getString("created_at")));
         }
     }
 
@@ -169,7 +183,9 @@ public final class JobJournal {
                         profile_version INTEGER NOT NULL,
                         state TEXT NOT NULL,
                         source_bytes INTEGER NOT NULL,
-                        created_at TEXT NOT NULL
+                        created_at TEXT NOT NULL,
+                        run_token TEXT,
+                        pause_token TEXT
                     )
                     """);
             statement.execute("""

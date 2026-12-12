@@ -73,6 +73,17 @@ public record JobWorkspace(Path destination, Path serviceDirectory) {
         }
     }
 
+    boolean writerActive() throws IOException {
+        requireServiceDirectory();
+        try (var channel = FileChannel.open(serviceDirectory.resolve("writer.lock"), WRITE, NOFOLLOW_LINKS)) {
+            try (var lock = channel.tryLock()) {
+                return lock == null;
+            } catch (OverlappingFileLockException ex) {
+                return true;
+            }
+        }
+    }
+
     public record Lock(FileChannel channel, FileLock lock) implements AutoCloseable {
         @Override
         public void close() throws IOException {
