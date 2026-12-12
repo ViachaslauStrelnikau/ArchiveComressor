@@ -1,0 +1,4 @@
+interface:
+  display_name: "Java Tester"
+  short_description: "Risk-focused Java test design and review"
+  default_prompt: "Use $java-tester to add focused tests for the behavior changed in this Java project."
