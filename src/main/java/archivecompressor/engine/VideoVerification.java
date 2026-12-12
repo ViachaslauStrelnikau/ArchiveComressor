@@ -93,7 +93,7 @@ final class VideoVerification {
         return checksum;
     }
 
-    private static VideoQualityGate.Scores vmaf(Path ffmpeg, Path input, Path candidate, Path work, int frames) throws IOException {
+    static VideoQualityGate.Scores vmaf(Path ffmpeg, Path input, Path candidate, Path work, int frames) throws IOException {
         Path scratch = Files.createTempDirectory(work, "vmaf-");
         Path log = scratch.resolve("frames.csv");
         try {

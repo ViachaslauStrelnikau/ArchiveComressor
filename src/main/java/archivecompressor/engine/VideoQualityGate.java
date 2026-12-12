@@ -29,7 +29,11 @@ final class VideoQualityGate {
         // floor(source * 0.85), computed without multiplying the full source size.
         long maximum = sourceBytes / 100 * 85 + sourceBytes % 100 * 85 / 100;
         return sourceBytes > 0 && resultBytes > 0 && resultBytes <= maximum
-                && valid(scores.mean()) && valid(scores.percentile05())
+                && passesVmaf(scores);
+    }
+
+    static boolean passesVmaf(Scores scores) {
+        return valid(scores.mean()) && valid(scores.percentile05())
                 && scores.mean() >= 95 && scores.percentile05() >= 90;
     }
 

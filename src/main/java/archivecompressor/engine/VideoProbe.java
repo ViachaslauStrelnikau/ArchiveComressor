@@ -23,11 +23,12 @@ final class VideoProbe {
     private VideoProbe() {}
 
     static Optional<Candidate> inspect(Path ffprobe, Path input, Path work) throws IOException {
+        return supportedName(input) ? classify(readReport(ffprobe, input, work), false) : Optional.empty();
+    }
+
+    static boolean supportedName(Path input) {
         String name = input.getFileName().toString().toLowerCase(Locale.ROOT);
-        if (!name.endsWith(".mp4") && !name.endsWith(".mov")) {
-            return Optional.empty();
-        }
-        return classify(readReport(ffprobe, input, work), VIDEO_CODECS);
+        return name.endsWith(".mp4") || name.endsWith(".mov");
     }
 
     static Map<String, String> readReport(Path ffprobe, Path input, Path work) throws IOException {
