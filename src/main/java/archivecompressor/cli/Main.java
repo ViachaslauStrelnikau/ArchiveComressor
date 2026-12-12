@@ -11,13 +11,8 @@ public final class Main {
         String version = Objects.requireNonNullElse(Main.class.getPackage().getImplementationVersion(), "development");
         var out = new PrintWriter(System.out, true, StandardCharsets.UTF_8);
         var err = new PrintWriter(System.err, true, StandardCharsets.UTF_8);
-        int code = Cli.run(args, out, err, version, (request, stdout, stderr) -> {
-            if (request.command() == Cli.Command.ANALYZE) {
-                return AnalyzeCommand.execute(request, stdout, stderr);
-            }
-            stderr.println("Команда пока не подключена в этой сборке.");
-            return 4;
-        });
+        int code = Cli.run(args, out, err, version,
+                (request, stdout, stderr) -> JobCommands.execute(request, stdout, stderr, version));
         System.exit(code);
     }
 }

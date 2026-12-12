@@ -1,0 +1,84 @@
+package archivecompressor.engine;
+
+import java.io.IOException;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
+import java.nio.channels.OverlappingFileLockException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
+import java.util.Locale;
+
+import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
+import static java.nio.file.StandardOpenOption.CREATE;
+import static java.nio.file.StandardOpenOption.WRITE;
+
+public record JobWorkspace(Path destination, Path serviceDirectory) {
+    public static JobWorkspace forDestination(Path destination) throws IOException {
+        Path real = ArchivePaths.resolveDestination(destination);
+        if (real.getParent() == null) {
+            throw new IOException("Для назначения укажите папку внутри тома.");
+        }
+        try {
+            var digest = MessageDigest.getInstance("SHA-256");
+            byte[] key = digest.digest(real.toString().toLowerCase(Locale.ROOT).getBytes(StandardCharsets.UTF_8));
+            String directory = ".archive-compress-" + HexFormat.of().formatHex(key, 0, 16);
+            return new JobWorkspace(real, real.resolveSibling(directory));
+        } catch (NoSuchAlgorithmException ex) {
+            throw new IllegalStateException("SHA-256 unavailable", ex);
+        }
+    }
+
+    public Path journal() {
+        return serviceDirectory.resolve("journal.sqlite");
+    }
+
+    public Lock lock() throws IOException {
+        Files.createDirectories(serviceDirectory.getParent());
+        try {
+            Files.createDirectory(serviceDirectory);
+        } catch (FileAlreadyExistsException ignored) {
+            requireServiceDirectory();
+        }
+        FileChannel channel = FileChannel.open(serviceDirectory.resolve("writer.lock"), CREATE, WRITE, NOFOLLOW_LINKS);
+        try {
+            try {
+                FileLock lock = channel.tryLock();
+                if (lock != null) {
+                    return new Lock(channel, lock);
+                }
+            } catch (OverlappingFileLockException ignored) {
+                // A writer in this JVM already holds the lock.
+            }
+            throw new IOException("Назначение занято другим запуском: " + destination);
+        } catch (IOException | RuntimeException ex) {
+            try {
+                channel.close();
+            } catch (IOException closeError) {
+                ex.addSuppressed(closeError);
+            }
+            throw ex;
+        }
+    }
+
+    void requireServiceDirectory() throws IOException {
+        var attributes = Files.readAttributes(serviceDirectory, BasicFileAttributes.class, NOFOLLOW_LINKS);
+        if (!attributes.isDirectory() || attributes.isOther() || attributes.isSymbolicLink()) {
+            throw new IOException("Служебный путь должен быть обычной папкой: " + serviceDirectory);
+        }
+    }
+
+    public record Lock(FileChannel channel, FileLock lock) implements AutoCloseable {
+        @Override
+        public void close() throws IOException {
+            try (channel; lock) {
+                // This closes the lock before its channel.
+            }
+        }
+    }
+}

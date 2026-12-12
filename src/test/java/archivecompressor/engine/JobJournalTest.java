@@ -1,0 +1,109 @@
+package archivecompressor.engine;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.sql.SQLException;
+import java.util.OptionalInt;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+class JobJournalTest {
+    @TempDir
+    Path temporary;
+
+    @Test
+    void persistsPlanSettingsAndPathsAcrossConnections() throws Exception {
+        Path output = temporary.resolve("Компактный архив");
+        var plan = sample(output);
+        var jpeg = new CompressionSettings(OptionalInt.empty(), CompressionSettings.VideoQuality.MAXIMUM);
+        var jobs = new Parallelism(OptionalInt.of(1));
+
+        var created = JobJournal.start(plan, jpeg, jobs, "test-version");
+        assertEquals(created, JobJournal.status(output));
+        assertEquals(jpeg, created.compression());
+        assertEquals(jobs, created.jobs());
+        assertEquals(1, created.files());
+        assertEquals(5, created.sourceBytes());
+        assertEquals("planned", created.state());
+        assertEquals("test-version", created.engineVersion());
+
+        try (var connection = JobJournal.connect(JobWorkspace.forDestination(output).journal(), true);
+             var statement = connection.createStatement();
+             var row = statement.executeQuery("SELECT input_path, output_path, size, state FROM task")) {
+            row.next();
+            assertEquals("отчёт.txt", row.getString(1));
+            assertEquals("отчёт.txt", row.getString(2));
+            assertEquals(5, row.getLong(3));
+            assertEquals("queued", row.getString(4));
+        }
+    }
+
+    @Test
+    void readsCommittedStateWhileAnotherConnectionWrites() throws Exception {
+        Path output = temporary.resolve("output");
+        JobJournal.start(sample(output), CompressionSettings.DEFAULT, Parallelism.AUTO, "test");
+        Path database = JobWorkspace.forDestination(output).journal();
+
+        try (var writer = JobJournal.connect(database, false);
+             var statement = writer.createStatement()) {
+            writer.setAutoCommit(false);
+            statement.executeUpdate("UPDATE job SET state = 'running'");
+            assertEquals("planned", JobJournal.status(output).state());
+            writer.commit();
+            assertEquals("running", JobJournal.status(output).state());
+        }
+        try (var readOnly = JobJournal.connect(database, true);
+             var statement = readOnly.createStatement()) {
+            assertThrows(SQLException.class, () -> statement.executeUpdate("UPDATE job SET state = 'changed'"));
+        }
+    }
+
+    @Test
+    void locksTheSameDestinationAndReleasesItOnClose() throws Exception {
+        var workspace = JobWorkspace.forDestination(temporary.resolve("output"));
+        try (var ignored = workspace.lock()) {
+            assertThrows(IOException.class, workspace::lock);
+        }
+        try (var ignored = workspace.lock()) {
+            assertThrows(IOException.class, workspace::lock);
+        }
+    }
+
+    @Test
+    void refusesNonemptyOrExistingJobDestinations() throws Exception {
+        Path target = Files.createDirectory(temporary.resolve("output"));
+        var plan = sample(target);
+        Path existing = Files.writeString(target.resolve("keep.txt"), "keep");
+        assertThrows(IOException.class, () -> JobJournal.start(plan, CompressionSettings.DEFAULT, Parallelism.AUTO, "test"));
+        assertEquals("keep", Files.readString(existing));
+        assertFalse(Files.exists(JobWorkspace.forDestination(target).journal()));
+
+        Files.delete(existing);
+        var first = JobJournal.start(plan, CompressionSettings.DEFAULT, Parallelism.AUTO, "test");
+        assertThrows(IOException.class, () -> JobJournal.start(plan, CompressionSettings.DEFAULT, Parallelism.AUTO, "test"));
+        assertEquals(first, JobJournal.status(target));
+    }
+
+    @Test
+    void readingMissingStatusDoesNotCreateWorkspace() throws Exception {
+        Path output = temporary.resolve("absent");
+        var workspace = JobWorkspace.forDestination(output);
+
+        assertThrows(IOException.class, () -> JobJournal.status(output));
+        assertFalse(Files.exists(output));
+        assertFalse(Files.exists(workspace.serviceDirectory()));
+    }
+
+    private ArchivePlan sample(Path output) throws IOException {
+        Path input = Files.createDirectory(temporary.resolve("Входная папка"));
+        Files.writeString(input.resolve("отчёт.txt"), "12345");
+        Files.createDirectory(input.resolve("empty"));
+        return new ArchivePlanner().analyze(input, output, Parallelism.AUTO);
+    }
+}

@@ -1,0 +1,205 @@
+package archivecompressor.engine;
+
+import org.sqlite.SQLiteConfig;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.Instant;
+import java.util.OptionalInt;
+import java.util.UUID;
+
+import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
+
+public final class JobJournal {
+    private static final int SCHEMA_VERSION = 1;
+    private static final int BUSY_TIMEOUT_MS = 5000;
+
+    private JobJournal() {}
+
+    public record Snapshot(String jobId, Path input, Path output, CompressionSettings compression, Parallelism jobs,
+                           String state, long sourceBytes, int files, int issues, String engineVersion, Instant createdAt) {}
+
+    public static Snapshot start(ArchivePlan plan, CompressionSettings compression, Parallelism jobs, String version)
+            throws IOException, SQLException {
+        JobWorkspace workspace = JobWorkspace.forDestination(plan.paths().output());
+        if (!workspace.destination().equals(plan.paths().output())) {
+            throw new IOException("Путь назначения изменился после анализа.");
+        }
+        try (var ignored = workspace.lock()) {
+            initialize(workspace, plan, compression, jobs, version);
+            return read(workspace);
+        }
+    }
+
+    public static Snapshot status(Path output) throws IOException, SQLException {
+        return read(JobWorkspace.forDestination(output));
+    }
+
+    static void initialize(JobWorkspace workspace, ArchivePlan plan, CompressionSettings compression, Parallelism jobs,
+                           String version) throws IOException, SQLException {
+        if (Files.exists(workspace.journal(), NOFOLLOW_LINKS)) {
+            throw new IOException("В назначении уже есть задание. Используйте status или resume.");
+        }
+        requireEmptyDestination(workspace.destination());
+        Path pending = Files.createTempFile(workspace.serviceDirectory(), "initialize-", ".sqlite");
+        try {
+            try (var connection = connect(pending, false)) {
+                connection.setAutoCommit(false);
+                createSchema(connection);
+                insertJob(connection, plan, compression, jobs, version);
+                insertPlan(connection, plan);
+                connection.commit();
+            }
+            Files.move(pending, workspace.journal());
+        } finally {
+            Files.deleteIfExists(pending);
+        }
+        try (var connection = connect(workspace.journal(), false); var statement = connection.createStatement();
+             var mode = statement.executeQuery("PRAGMA journal_mode = WAL")) {
+            if (!mode.next() || !"wal".equalsIgnoreCase(mode.getString(1))) {
+                throw new SQLException("Не удалось включить WAL для журнала задания.");
+            }
+        }
+    }
+
+    private static void requireEmptyDestination(Path output) throws IOException {
+        if (Files.exists(output, NOFOLLOW_LINKS)) {
+            try (var entries = Files.newDirectoryStream(output)) {
+                if (entries.iterator().hasNext()) {
+                    throw new IOException("Для нового задания требуется пустая папка назначения: " + output);
+                }
+            }
+        } else {
+            Files.createDirectories(output);
+        }
+    }
+
+    static Connection connect(Path path, boolean readOnly) throws SQLException {
+        var settings = new SQLiteConfig();
+        settings.setReadOnly(readOnly);
+        settings.setBusyTimeout(BUSY_TIMEOUT_MS);
+        return DriverManager.getConnection("jdbc:sqlite:" + path, settings.toProperties());
+    }
+
+    private static Snapshot read(JobWorkspace workspace) throws IOException, SQLException {
+        if (!Files.isRegularFile(workspace.journal(), NOFOLLOW_LINKS)) {
+            throw new IOException("Журнал задания отсутствует для назначения: " + workspace.destination());
+        }
+        workspace.requireServiceDirectory();
+        try (var connection = connect(workspace.journal(), true);
+             var statement = connection.createStatement();
+             var result = statement.executeQuery("""
+                     SELECT job_id, input_path, output_path, jpeg_quality, video_quality, job_limit, state,
+                            source_bytes, engine_version, created_at,
+                            (SELECT COUNT(*) FROM task) AS files,
+                            (SELECT COUNT(*) FROM issue) AS issues
+                     FROM job WHERE singleton = 1
+                     """)) {
+            if (!result.next()) {
+                throw new IOException("В журнале отсутствует сохранённое задание.");
+            }
+            Path output = Path.of(result.getString("output_path"));
+            if (!output.equals(workspace.destination())) {
+                throw new IOException("Журнал относится к другой папке назначения.");
+            }
+            var compression = new CompressionSettings(nullableInt(result, "jpeg_quality"),
+                    CompressionSettings.VideoQuality.valueOf(result.getString("video_quality")));
+            return new Snapshot(result.getString("job_id"), Path.of(result.getString("input_path")), output, compression,
+                    new Parallelism(nullableInt(result, "job_limit")), result.getString("state"),
+                    result.getLong("source_bytes"), result.getInt("files"), result.getInt("issues"),
+                    result.getString("engine_version"), Instant.parse(result.getString("created_at")));
+        }
+    }
+
+    private static OptionalInt nullableInt(ResultSet result, String name) throws SQLException {
+        int value = result.getInt(name);
+        return result.wasNull() ? OptionalInt.empty() : OptionalInt.of(value);
+    }
+
+    private static void createSchema(Connection connection) throws SQLException {
+        try (var statement = connection.createStatement()) {
+            statement.execute("PRAGMA user_version = " + SCHEMA_VERSION);
+            statement.execute("""
+                    CREATE TABLE job (
+                        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                        job_id TEXT NOT NULL,
+                        input_path TEXT NOT NULL,
+                        output_path TEXT NOT NULL,
+                        jpeg_quality INTEGER,
+                        video_quality TEXT NOT NULL,
+                        job_limit INTEGER,
+                        engine_version TEXT NOT NULL,
+                        profile_version INTEGER NOT NULL,
+                        state TEXT NOT NULL,
+                        source_bytes INTEGER NOT NULL,
+                        created_at TEXT NOT NULL
+                    )
+                    """);
+            statement.execute("""
+                    CREATE TABLE task (
+                        ordinal INTEGER PRIMARY KEY,
+                        input_path TEXT NOT NULL UNIQUE,
+                        output_path TEXT NOT NULL UNIQUE,
+                        size INTEGER NOT NULL,
+                        modified TEXT NOT NULL,
+                        category TEXT NOT NULL,
+                        state TEXT NOT NULL DEFAULT 'queued'
+                    )
+                    """);
+            statement.execute("CREATE INDEX task_queue ON task (state, ordinal)");
+            statement.execute("CREATE TABLE directory (ordinal INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE)");
+            statement.execute("CREATE TABLE issue (ordinal INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, reason TEXT NOT NULL)");
+        }
+    }
+
+    private static void insertJob(Connection connection, ArchivePlan plan, CompressionSettings compression,
+                                  Parallelism jobs, String version) throws SQLException {
+        try (var insert = connection.prepareStatement("""
+                INSERT INTO job (singleton, job_id, input_path, output_path, jpeg_quality, video_quality,
+                                 job_limit, engine_version, profile_version, state, source_bytes, created_at)
+                VALUES (1, ?, ?, ?, ?, ?, ?, ?, 1, 'planned', ?, ?)
+                """)) {
+            insert.setString(1, UUID.randomUUID().toString());
+            insert.setString(2, plan.paths().input().toString());
+            insert.setString(3, plan.paths().output().toString());
+            insert.setObject(4, compression.jpegQuality().isPresent() ? compression.jpegQuality().getAsInt() : null);
+            insert.setString(5, compression.videoQuality().name());
+            insert.setObject(6, jobs.limit().isPresent() ? jobs.limit().getAsInt() : null);
+            insert.setString(7, version);
+            insert.setLong(8, plan.sourceBytes());
+            insert.setString(9, Instant.now().toString());
+            insert.executeUpdate();
+        }
+    }
+
+    private static void insertPlan(Connection connection, ArchivePlan plan) throws SQLException {
+        try (var directories = connection.prepareStatement("INSERT INTO directory (path) VALUES (?)");
+             var tasks = connection.prepareStatement("""
+                     INSERT INTO task (input_path, output_path, size, modified, category) VALUES (?, ?, ?, ?, ?)
+                     """);
+             var issues = connection.prepareStatement("INSERT INTO issue (path, reason) VALUES (?, ?)")) {
+            for (Path directory : plan.directories()) {
+                directories.setString(1, directory.toString());
+                directories.executeUpdate();
+            }
+            for (var task : plan.files()) {
+                tasks.setString(1, task.relativePath().toString());
+                tasks.setString(2, task.outputPath().toString());
+                tasks.setLong(3, task.size());
+                tasks.setString(4, task.modified().toString());
+                tasks.setString(5, task.category().name());
+                tasks.executeUpdate();
+            }
+            for (var issue : plan.issues()) {
+                issues.setString(1, issue.relativePath().toString());
+                issues.setString(2, issue.reason().name());
+                issues.executeUpdate();
+            }
+        }
+    }
+}
