@@ -27,16 +27,27 @@ final class VideoProbe {
         if (!name.endsWith(".mp4") && !name.endsWith(".mov")) {
             return Optional.empty();
         }
+        return classify(readReport(ffprobe, input, work), VIDEO_CODECS);
+    }
+
+    static Map<String, String> readReport(Path ffprobe, Path input, Path work) throws IOException {
         var result = ToolProcess.run(ffprobe, List.of("-v", "error", "-show_streams", "-show_chapters", "-show_format",
                 "-of", "flat", input.toString()), work, TIMEOUT);
         if (result.exitCode() != 0 || result.stdout().truncated() || !result.stderr().text().isBlank()) {
             throw new IOException("ffprobe не подтвердил структуру видео.");
         }
-        return classify(result.stdout().text());
+        return parse(result.stdout().text());
     }
 
     static Optional<Candidate> classify(String report) throws IOException {
-        var fields = parse(report);
+        return classify(parse(report), VIDEO_CODECS);
+    }
+
+    static Optional<Candidate> classify(Map<String, String> fields, boolean hevc) throws IOException {
+        return classify(fields, hevc ? Set.of("hevc") : VIDEO_CODECS);
+    }
+
+    private static Optional<Candidate> classify(Map<String, String> fields, Set<String> codecs) throws IOException {
         String container = fields.getOrDefault("format.format_name", "");
         if (!List.of(container.split(",")).contains("mp4") || fields.keySet().stream().anyMatch(key -> key.startsWith("chapters."))) {
             return Optional.empty();
@@ -61,7 +72,7 @@ final class VideoProbe {
             String codec = fields.getOrDefault(prefix + "codec_name", "");
             if (type.equals("audio") && AUDIO_CODECS.contains(codec)) {
                 audio.add(track);
-            } else if (type.equals("video") && video == null && VIDEO_CODECS.contains(codec)) {
+            } else if (type.equals("video") && video == null && codecs.contains(codec)) {
                 if (!PIXEL_FORMATS.contains(fields.getOrDefault(prefix + "pix_fmt", ""))
                         || !"progressive".equals(fields.get(prefix + "field_order"))
                         || !isSdr(fields.getOrDefault(prefix + "color_transfer", "unknown"))) {

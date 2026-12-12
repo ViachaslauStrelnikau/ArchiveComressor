@@ -8,6 +8,7 @@ import java.nio.file.Path;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class VideoProbeTest {
@@ -57,7 +58,11 @@ class VideoProbeTest {
         var frameRate = new VideoProbe.Rate(30, 1);
         var timeBase = new VideoProbe.Rate(1, 1000);
         Files.writeString(timeline, report);
-        assertEquals(4, VideoTimeline.read(timeline, frameRate, timeBase).orElseThrow().frames());
+        var original = VideoTimeline.read(timeline, frameRate, timeBase).orElseThrow();
+        assertEquals(4, original.frames());
+        Files.writeString(timeline, report.replace("timestamp=40", "timestamp=41"));
+        var rounded = VideoTimeline.read(timeline, frameRate, timeBase).orElseThrow();
+        assertNotEquals(original.timestampsSha256(), rounded.timestampsSha256());
 
         Files.writeString(timeline, report.replace("timestamp=74", "timestamp=81"));
         assertTrue(VideoTimeline.read(timeline, frameRate, timeBase).isEmpty());

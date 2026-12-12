@@ -2,11 +2,15 @@ package archivecompressor.engine;
 
 import java.io.IOException;
 import java.io.InterruptedIOException;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.List;
+import java.util.HexFormat;
 import java.util.Optional;
 import java.util.regex.Pattern;
 
@@ -14,7 +18,7 @@ final class VideoTimeline {
     private static final Pattern FRAME = Pattern.compile("best_effort_timestamp=(-?[0-9]+)\\|interlaced_frame=0\\|?");
     private static final int MAX_FRAMES = 1_000_000;
 
-    record Measured(int frames, long firstTimestamp, long lastTimestamp) {}
+    record Measured(int frames, long firstTimestamp, long lastTimestamp, String timestampsSha256) {}
 
     private VideoTimeline() {}
 
@@ -40,6 +44,8 @@ final class VideoTimeline {
             return Optional.empty();
         }
         try (var reader = Files.newBufferedReader(timestamps, StandardCharsets.US_ASCII)) {
+            var digest = sha256();
+            var encoded = ByteBuffer.allocate(Long.BYTES);
             int count = 0;
             long first = 0;
             long last = 0;
@@ -63,11 +69,22 @@ final class VideoTimeline {
                     }
                 }
                 last = timestamp;
+                encoded.putLong(0, timestamp);
+                digest.update(encoded.array());
                 count++;
             }
-            return count == 0 ? Optional.empty() : Optional.of(new Measured(count, first, last));
+            return count == 0 ? Optional.empty()
+                    : Optional.of(new Measured(count, first, last, HexFormat.of().formatHex(digest.digest())));
         } catch (NumberFormatException | ArithmeticException ex) {
             return Optional.empty();
+        }
+    }
+
+    private static MessageDigest sha256() {
+        try {
+            return MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException ex) {
+            throw new IllegalStateException("SHA-256 unavailable", ex);
         }
     }
 }
