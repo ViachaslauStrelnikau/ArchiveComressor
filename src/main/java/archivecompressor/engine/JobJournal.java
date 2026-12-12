@@ -19,7 +19,7 @@ import java.util.UUID;
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 
 public final class JobJournal {
-    private static final int SCHEMA_VERSION = 5;
+    private static final int SCHEMA_VERSION = 6;
     private static final int BUSY_TIMEOUT_MS = 5000;
 
     private JobJournal() {}
@@ -27,7 +27,8 @@ public final class JobJournal {
     public record Snapshot(String jobId, Path input, Path output, CompressionSettings compression, Parallelism jobs,
                            String state, long sourceBytes, int files, int issues, int copied, int errors,
                            long processedBytes, String engineVersion, Instant createdAt, String runToken,
-                           int queued, int active, Optional<Path> report, Map<String, String> tools, int archived) {}
+                           int queued, int active, Optional<Path> report, Map<String, String> tools, int archived,
+                           int optimized) {}
 
     public static Snapshot status(Path output) throws IOException, SQLException {
         return read(JobWorkspace.forDestination(output));
@@ -107,7 +108,10 @@ public final class JobJournal {
                     if (schema <= 3) {
                         statement.execute("CREATE TABLE tool (name TEXT PRIMARY KEY, version TEXT NOT NULL)");
                     }
-                    ZipJournal.createSchema(statement);
+                    if (schema <= 4) {
+                        ZipJournal.createSchema(statement);
+                    }
+                    statement.execute("ALTER TABLE task ADD COLUMN result_bytes INTEGER");
                     statement.execute("PRAGMA user_version = " + SCHEMA_VERSION);
                     connection.commit();
                     connection.setAutoCommit(true);
@@ -160,9 +164,11 @@ public final class JobJournal {
                             (SELECT COUNT(*) FROM task WHERE state = 'copied') AS copied,
                             (SELECT COUNT(*) FROM task WHERE state = 'failed') AS errors,
                             (SELECT COUNT(*) FROM task WHERE state = 'queued') + %s AS queued,
-                            (SELECT COUNT(*) FROM task WHERE state IN ('staging', 'publishing')) + %s AS active,
+                            (SELECT COUNT(*) FROM task WHERE state IN ('staging', 'publishing', 'publishing_image')) + %s AS active,
                             (SELECT COUNT(*) FROM task WHERE state = 'archived') AS archived,
-                            (SELECT COALESCE(SUM(size), 0) FROM task WHERE state IN ('copied', 'archived')) AS processed_bytes
+                            (SELECT COUNT(*) FROM task WHERE state = 'optimized') AS optimized,
+                            (SELECT COALESCE(SUM(size), 0) FROM task
+                             WHERE state IN ('copied', 'archived', 'optimized')) AS processed_bytes
                      FROM job WHERE singleton = 1
                      """.formatted(tokenColumn, zipQueued, zipActivity))) {
                 if (!result.next()) {
@@ -181,7 +187,7 @@ public final class JobJournal {
                         result.getString("engine_version"), Instant.parse(result.getString("created_at")),
                         result.getString("run_token"), result.getInt("queued"), result.getInt("active"),
                         Files.isRegularFile(workspace.report(), NOFOLLOW_LINKS) ? Optional.of(workspace.report()) : Optional.empty(),
-                        tools, result.getInt("archived"));
+                        tools, result.getInt("archived"), result.getInt("optimized"));
             }
         }
     }
@@ -243,7 +249,8 @@ public final class JobJournal {
                         category TEXT NOT NULL,
                         state TEXT NOT NULL DEFAULT 'queued',
                         output_hash TEXT,
-                        error_code TEXT
+                        error_code TEXT,
+                        result_bytes INTEGER
                     )
                     """);
             statement.execute("CREATE INDEX task_queue ON task (state, ordinal)");

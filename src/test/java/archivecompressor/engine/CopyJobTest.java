@@ -84,6 +84,29 @@ class CopyJobTest {
     }
 
     @Test
+    void recoversPublishedOptimizationAndCountsTheSourceBytesOnce() throws Exception {
+        var plan = new ArchivePlanner().analyze(input, output, Parallelism.AUTO);
+        var workspace = JobWorkspace.forDestination(plan.paths().output());
+        try (var ignored = workspace.lock()) {
+            JobJournal.initialize(workspace, plan, CompressionSettings.DEFAULT, Parallelism.AUTO, "test");
+            try (var connection = JobJournal.openForExecution(workspace)) {
+                var journal = new JournalTasks(connection);
+                var entry = journal.page("queued", 0, 1).getFirst();
+                Path published = Files.writeString(output.resolve(entry.file().outputPath()), "candidate");
+                journal.update(entry, "publishing_image", VerifiedCopy.hash(published), null, Files.size(published));
+            }
+        }
+
+        var result = engine.resume(output);
+
+        assertEquals("completed", result.state());
+        assertEquals(1, result.optimized());
+        assertEquals(0, result.copied());
+        assertEquals(Files.size(input.resolve("файл.txt")), result.processedBytes());
+        assertEquals("candidate", Files.readString(output.resolve("файл.txt")));
+    }
+
+    @Test
     void preservesConflictingDestinationAndCopiesOtherFiles() throws Exception {
         Files.writeString(input.resolve("я.txt"), "independent");
         preparePublication();

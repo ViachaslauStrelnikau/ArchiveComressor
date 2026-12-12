@@ -120,13 +120,16 @@ public final class CopyJob {
             }
             reconcile(journal, roots.output(), stage, "copied");
             reconcile(journal, roots.output(), stage, "publishing");
+            reconcile(journal, roots.output(), stage, "optimized");
+            reconcile(journal, roots.output(), stage, "publishing_image");
             resetStaging(journal, stage);
             var ready = JobJournal.read(workspace);
             events.accept(new JobEvent.Started(ready.jobId(), ready.queued()));
             String pending = new ZipPass(new ZipJournal(connection), journal, roots, stage, events, stored.jobId())
                     .run(stored.tools().get(NativeTools.Tool.SEVEN_ZIP.key), cancellation);
             if (pending == null) {
-                pending = drain(journal, roots, stage, jobs, cancellation, stored.jobId());
+                pending = drain(journal, roots, stage, jobs, cancellation, stored.jobId(),
+                        LosslessImage.configured(stored.tools()), stored.compression().jpegQuality().isPresent());
             }
             var latest = JobJournal.read(workspace);
             JobReport.write(workspace, connection, stored.engineVersion());
@@ -137,6 +140,7 @@ public final class CopyJob {
     }
 
     private static void reconcile(JournalTasks journal, Path output, Path stage, String state) throws SQLException {
+        boolean publishing = state.startsWith("publishing");
         long after = 0;
         for (var batch = journal.page(state, after, PAGE_SIZE); !batch.isEmpty(); batch = journal.page(state, after, PAGE_SIZE)) {
             for (var task : batch) {
@@ -144,10 +148,10 @@ public final class CopyJob {
                 try {
                     Path target = VerifiedCopy.destination(output, task.file().outputPath(), false);
                     if (VerifiedCopy.matches(target, task.outputHash())) {
-                        if (!state.equals("copied")) {
-                            journal.update(task, "copied", task.outputHash(), null);
+                        if (publishing) {
+                            journal.update(task, state.equals("publishing_image") ? "optimized" : "copied", task.outputHash(), null);
                         }
-                    } else if (state.equals("publishing") && !Files.exists(target, NOFOLLOW_LINKS)) {
+                    } else if (publishing && !Files.exists(target, NOFOLLOW_LINKS)) {
                         journal.update(task, "queued", null, null);
                     } else {
                         journal.update(task, "failed", task.outputHash(), "output_conflict");
@@ -155,7 +159,7 @@ public final class CopyJob {
                 } catch (IOException ex) {
                     journal.update(task, "failed", task.outputHash(), errorCode(ex));
                 }
-                if (!state.equals("copied")) {
+                if (publishing) {
                     try {
                         removePart(part(stage, task));
                     } catch (IOException ignored) {
@@ -166,7 +170,8 @@ public final class CopyJob {
         }
     }
 
-    private String drain(JournalTasks journal, ArchivePaths roots, Path stage, Parallelism jobs, Cancellation cancellation, String jobId)
+    private String drain(JournalTasks journal, ArchivePaths roots, Path stage, Parallelism jobs, Cancellation cancellation,
+                         String jobId, LosslessImage images, boolean jpegQualityRequested)
             throws IOException, SQLException {
         int limit = workerLimit(jobs);
         int active = 0;
@@ -185,7 +190,8 @@ public final class CopyJob {
                         pausing(journal, jobId);
                         break;
                     }
-                    var eligible = journal.page("queued", 0, 1, Math.max(0, space.usableBytes(stage) - reserved));
+                    long available = Math.max(0, space.usableBytes(stage) - reserved);
+                    var eligible = journal.page("queued", 0, 1, available);
                     if (eligible.isEmpty()) {
                         break;
                     }
@@ -193,9 +199,11 @@ public final class CopyJob {
                     journal.update(task, "staging", null, null);
                     var claimed = new JournalTasks.Task(task.ordinal(), task.file(), "staging", null);
                     events.accept(new JobEvent.Progress(jobId, task.ordinal(), task.file().relativePath(), "checking_source", 0));
-                    results.submit(() -> prepare(roots, stage, claimed));
+                    boolean optimize = images.available(task.file().category()) && task.file().size() <= available / 3;
+                    long stagedBytes = optimize ? task.file().size() * 3 : task.file().size();
+                    results.submit(() -> prepare(roots, stage, claimed, images, optimize, jpegQualityRequested, stagedBytes));
                     active++;
-                    reserved += task.file().size();
+                    reserved += stagedBytes;
                 }
                 if (active == 0) {
                     if (cancellation.stopped()) {
@@ -214,7 +222,7 @@ public final class CopyJob {
                     if (ready != null && !cancellation.stopped()) {
                         Staging result = ready.get();
                         active--;
-                        reserved -= result.task().file().size();
+                        reserved -= result.reservedBytes();
                         boolean insufficientSpace = result.error() != null
                                 && !(result.error() instanceof VerifiedCopy.CopyFailure)
                                 && space.usableBytes(stage) < result.task().file().size();
@@ -257,12 +265,17 @@ public final class CopyJob {
         for (var batch = journal.page("staging", 0, PAGE_SIZE); !batch.isEmpty(); batch = journal.page("staging", 0, PAGE_SIZE)) {
             for (var task : batch) {
                 removePart(part(stage, task));
+                removePart(LosslessImage.candidatePath(part(stage, task)));
+                if (task.file().category() == ArchivePlan.Category.JPEG || task.file().category() == ArchivePlan.Category.PNG) {
+                    removePart(LosslessImage.sourcePath(part(stage, task), task.file().category() == ArchivePlan.Category.JPEG));
+                }
                 journal.update(task, "queued", null, null);
             }
         }
     }
 
-    private Staging prepare(ArchivePaths roots, Path stage, JournalTasks.Task task) {
+    private Staging prepare(ArchivePaths roots, Path stage, JournalTasks.Task task, LosslessImage images,
+                            boolean optimize, boolean jpegQualityRequested, long reservedBytes) {
         Path temporary = part(stage, task);
         try {
             VerifiedCopy.requireDirectory(stage);
@@ -271,9 +284,28 @@ public final class CopyJob {
             if (Files.exists(target, NOFOLLOW_LINKS)) {
                 throw new VerifiedCopy.CopyFailure("output_conflict", target);
             }
-            return new Staging(task, stager.stage(roots.input(), task.file(), temporary), null);
+            String note = null;
+            boolean jpeg = task.file().category() == ArchivePlan.Category.JPEG;
+            if (jpeg || task.file().category() == ArchivePlan.Category.PNG) {
+                if (optimize) {
+                    try {
+                        var result = images.prepare(roots.input(), task.file(), temporary, jpeg);
+                        return new Staging(task, result.hash(), result.bytes(), reservedBytes, true,
+                                jpeg && jpegQualityRequested ? "jpeg_quality_uncalibrated" : null, null);
+                    } catch (java.io.InterruptedIOException ex) {
+                        throw ex;
+                    } catch (IOException ex) {
+                        note = ex instanceof VerifiedCopy.CopyFailure ? errorCode(ex) : "image_io_error";
+                        removePart(temporary);
+                    }
+                } else {
+                    note = images.available(task.file().category()) ? "image_insufficient_temporary_space" : "image_tool_unavailable";
+                }
+            }
+            return new Staging(task, stager.stage(roots.input(), task.file(), temporary), task.file().size(),
+                    reservedBytes, false, note, null);
         } catch (IOException ex) {
-            return new Staging(task, null, ex);
+            return new Staging(task, null, 0, reservedBytes, false, null, ex);
         }
     }
 
@@ -286,11 +318,13 @@ public final class CopyJob {
             }
             Path target = VerifiedCopy.destination(roots.output(), current.file().outputPath(), false);
             events.accept(new JobEvent.Progress(jobId, current.ordinal(), current.file().relativePath(), "verified", 100));
-            journal.update(current, "publishing", result.hash(), null);
-            current = new JournalTasks.Task(current.ordinal(), current.file(), "publishing", result.hash());
+            String publishing = result.optimized() ? "publishing_image" : "publishing";
+            String completed = result.optimized() ? "optimized" : "copied";
+            journal.update(current, publishing, result.hash(), result.note(), result.bytes());
+            current = new JournalTasks.Task(current.ordinal(), current.file(), publishing, result.hash());
             VerifiedCopy.publish(temporary, target);
-            journal.update(current, "copied", result.hash(), null);
-            events.accept(new JobEvent.Finished(jobId, current.ordinal(), current.file().relativePath(), "copied", null));
+            journal.update(current, completed, result.hash(), null);
+            events.accept(new JobEvent.Finished(jobId, current.ordinal(), current.file().relativePath(), completed, result.note()));
         } catch (IOException ex) {
             String code = errorCode(ex);
             journal.update(current, "failed", current.outputHash(), code);
@@ -303,7 +337,8 @@ public final class CopyJob {
         }
     }
 
-    private record Staging(JournalTasks.Task task, String hash, IOException error) {}
+    private record Staging(JournalTasks.Task task, String hash, long bytes, long reservedBytes, boolean optimized,
+                           String note, IOException error) {}
 
     private static Path part(Path stage, JournalTasks.Task task) {
         return stage.resolve(task.ordinal() + ".part");

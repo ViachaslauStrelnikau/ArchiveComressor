@@ -55,14 +55,25 @@ final class JournalTasks {
     }
 
     void update(Task task, String state, String hash, String error) throws SQLException {
+        update(task, state, hash, error, null);
+    }
+
+    void update(Task task, String state, String hash, String error, Long resultBytes) throws SQLException {
         try (var statement = connection.prepareStatement("""
-                UPDATE task SET state = ?, output_hash = ?, error_code = COALESCE(?, error_code) WHERE ordinal = ? AND state = ?
+                UPDATE task SET state = ?, output_hash = ?,
+                                error_code = CASE WHEN ? = 'staging' AND archive_ref IS NULL THEN NULL
+                                                  ELSE COALESCE(?, error_code) END,
+                                result_bytes = CASE WHEN ? = 'queued' THEN NULL ELSE COALESCE(?, result_bytes) END
+                WHERE ordinal = ? AND state = ?
                 """)) {
             statement.setString(1, state);
             statement.setString(2, hash);
-            statement.setString(3, error);
-            statement.setLong(4, task.ordinal());
-            statement.setString(5, task.state());
+            statement.setString(3, state);
+            statement.setString(4, error);
+            statement.setString(5, state);
+            statement.setObject(6, resultBytes);
+            statement.setLong(7, task.ordinal());
+            statement.setString(8, task.state());
             if (statement.executeUpdate() != 1) {
                 throw new SQLException("Unexpected task state: " + task.ordinal());
             }

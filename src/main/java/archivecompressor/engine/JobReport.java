@@ -34,26 +34,32 @@ final class JobReport {
                                                           WHERE member.archive_ref = archive.id)
                                      THEN archive.source_bytes - archive.result_bytes END AS saved_bytes,
                                 CASE WHEN archive.id IS NOT NULL THEN (SELECT version FROM tool WHERE name = '7z')
-                                     END AS tool_version
+                                     WHEN task.state = 'optimized' AND task.category = 'JPEG'
+                                         THEN (SELECT version FROM tool WHERE name = 'jpegtran')
+                                     WHEN task.state = 'optimized' AND task.category = 'PNG'
+                                         THEN (SELECT version FROM tool WHERE name = 'oxipng')
+                                     END AS tool_version, task.result_bytes AS file_bytes
                          FROM task LEFT JOIN zip_group archive ON archive.id = task.archive_ref AND task.state = 'archived'
                          UNION ALL
-                         SELECT path, NULL, NULL, 'excluded', NULL, reason, NULL, NULL, NULL, NULL FROM issue
+                         SELECT path, NULL, NULL, 'excluded', NULL, reason, NULL, NULL, NULL, NULL, NULL FROM issue
                          ORDER BY input_path
                          """)) {
                 writer.write('\ufeff');
                 writer.write(row("Исходный путь", "Путь результата", "Исходных байт", "Действие",
-                        "Причина", "SHA-256", "Версия", "Байт в ZIP", "Экономия ZIP, байт", "Версия инструмента"));
+                        "Причина", "SHA-256", "Версия", "Байт в ZIP", "Экономия ZIP, байт", "Версия инструмента",
+                        "Байт в выходном файле"));
                 while (rows.next()) {
                     String state = rows.getString("state");
                     String archive = rows.getString("archive_path");
-                    boolean completed = state.equals("copied") || archive != null;
+                    boolean completed = state.equals("copied") || state.equals("optimized") || archive != null;
                     String input = rows.getString("input_path");
                     String output = archive == null ? rows.getString("output_path")
                             : archive + "#" + Path.of(input).getFileName();
                     writer.write(row(input, completed ? output : null,
                             rows.getString("size"), state, rows.getString("error_code"),
                             completed ? rows.getString("output_hash") : null, version,
-                            rows.getString("result_bytes"), rows.getString("saved_bytes"), rows.getString("tool_version")));
+                            rows.getString("result_bytes"), rows.getString("saved_bytes"), rows.getString("tool_version"),
+                            completed ? rows.getString("file_bytes") : null));
                 }
             }
             Files.move(temporary, target, ATOMIC_MOVE, REPLACE_EXISTING);
