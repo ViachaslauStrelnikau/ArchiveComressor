@@ -21,10 +21,10 @@ class ToolProcessTest {
 
     @Test
     void drainsBothPipesAndKeepsBoundedSeparateOutput() throws Exception {
-        var result = launch(Duration.ofSeconds(15), "logs", "значение с пробелами &");
+        var result = launch(Duration.ofSeconds(15), "logs", "argument with spaces &");
 
         assertEquals(7, result.exitCode());
-        assertTrue(result.stdout().text().startsWith("значение с пробелами &"));
+        assertTrue(result.stdout().text().startsWith("argument with spaces & — диагностика"));
         assertTrue(result.stderr().text().startsWith("diagnostic"));
         assertTrue(result.stdout().truncated());
         assertTrue(result.stderr().truncated());
@@ -64,7 +64,7 @@ class ToolProcessTest {
                 Thread.sleep(Duration.ofSeconds(30));
                 return;
             }
-            System.out.print(args[1]);
+            System.out.write((args[1] + " — диагностика").getBytes(java.nio.charset.StandardCharsets.UTF_8));
             System.out.print("o".repeat(ToolProcess.LOG_LIMIT * 3));
             System.err.print("diagnostic");
             System.err.print("e".repeat(ToolProcess.LOG_LIMIT * 3));
