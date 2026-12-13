@@ -12,6 +12,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -40,6 +41,14 @@ class JpegCalibrationTest {
         assertFalse(JpegCalibration.acceptable(100, 89, 79.1499));
         assertFalse(JpegCalibration.acceptable(100, 89, Double.NaN));
         assertFalse(JpegCalibration.acceptable(100, 89, 100.1));
+    }
+
+    @Test
+    void encodesOnlyTheSelectedQualityAndScanMode() {
+        assertEquals(List.of("input.jpg", "encoded.jpg", "-q", "80", "-p", "2"),
+                JpegCalibration.encodingArguments(80, true));
+        assertEquals(List.of("input.jpg", "encoded.jpg", "-q", "91", "-p", "0"),
+                JpegCalibration.encodingArguments(91, false));
     }
 
     @Test

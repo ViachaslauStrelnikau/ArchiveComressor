@@ -11,6 +11,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
@@ -20,15 +21,11 @@ import static java.nio.file.StandardCopyOption.REPLACE_EXISTING;
 import static java.nio.file.StandardOpenOption.WRITE;
 
 final class JpegCalibration {
-    static final int QUALITY = 80;
-    private static final List<Integer> QUALITIES = List.of(80, 82, 84);
     private static final double SCORE_FLOOR = 79.15;
     private static final String ENCODER_SHA256 = "f89af03898d066662e1715a4491ff2c81403f776cc88359020e5f7a1ea9f64c7";
     private static final String METRIC_SHA256 = "6992794debd26006dfd38b5a1d55e8b540da445d56113ad377b6443f7c97db20";
     private static final Pattern SCORE = Pattern.compile("-?[0-9]+(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?");
     private static final Duration TIMEOUT = Duration.ofMinutes(10);
-
-    record Measured(int quality, long bytes, double score) {}
 
     private final Path encoder;
     private final Path metric;
@@ -49,11 +46,8 @@ final class JpegCalibration {
         return executable.isAbsolute() && VerifiedCopy.hash(executable).equals(encoder ? ENCODER_SHA256 : METRIC_SHA256);
     }
 
-    Optional<Measured> measure(Path copy, Path work) throws IOException {
-        return measure(copy, work, null, unused -> {});
-    }
-
-    Optional<LosslessImage.Result> prepare(Path input, ArchivePlan.FileTask file, Path temporary, Consumer<String> progress)
+    Optional<LosslessImage.Result> prepare(Path input, ArchivePlan.FileTask file, Path temporary, int quality,
+                                           boolean progressive, Consumer<String> progress)
             throws IOException {
         Path work = Files.createTempDirectory(scratchRoot(input, temporary.getParent()), "jpeg-input-");
         Path verified = work.resolve("input.jpg");
@@ -64,7 +58,7 @@ final class JpegCalibration {
             try {
                 progress.accept("jpeg_prepare");
                 String sourceHash = VerifiedCopy.stage(input, file, verified);
-                var measured = measure(verified, work, chosen, progress);
+                var measured = measure(verified, work, chosen, quality, progressive, progress);
                 if (measured.isEmpty()) {
                     return Optional.empty();
                 }
@@ -78,7 +72,7 @@ final class JpegCalibration {
                     stored.force(true);
                 }
                 candidate = CandidateFile.inspect(staged);
-                if (candidate.bytes() != measured.get().bytes() || !candidate.sha256().equals(VerifiedCopy.hash(chosen))) {
+                if (candidate.bytes() != measured.getAsLong() || !candidate.sha256().equals(VerifiedCopy.hash(chosen))) {
                     throw new VerifiedCopy.CopyFailure("candidate_changed", staged);
                 }
             } finally {
@@ -105,7 +99,7 @@ final class JpegCalibration {
         return systemTemp;
     }
 
-    private Optional<Measured> measure(Path copy, Path work, Path chosen, Consumer<String> progress)
+    private OptionalLong measure(Path copy, Path work, Path chosen, int quality, boolean progressive, Consumer<String> progress)
             throws IOException {
         List<String> metadata = ImageMetadata.jpeg(copy);
         var sourceHeader = JpegMarkers.source(copy);
@@ -119,60 +113,47 @@ final class JpegCalibration {
         if (remaining < 0 || remaining / 4 < sourceBytes) {
             throw new VerifiedCopy.CopyFailure("jpeg_insufficient_temporary_space", copy);
         }
-        Path scratch = Files.createTempDirectory(work, "jpeg-metric-");
-        Path stagedSource = scratch.resolve("source.jpg");
-        Path reference = scratch.resolve("reference.ppm");
-        Path encoded = scratch.resolve("encoded.jpg");
-        Path candidate = scratch.resolve("candidate.jpg");
-        Path normalized = scratch.resolve("candidate.ppm");
+        Path reference = work.resolve("reference.ppm");
+        Path encoded = work.resolve("encoded.jpg");
+        Path candidate = work.resolve("candidate.jpg");
+        Path normalized = work.resolve("candidate.ppm");
         try {
-            Files.copy(copy, stagedSource);
-            normalize(original, sourceHeader.orientation(), reference);
-            Measured best = null;
-            for (int quality : QUALITIES) {
-                progress.accept("jpeg_encode_" + quality);
-                var result = ToolProcess.run(encoder, List.of("source.jpg", "encoded.jpg", "-q", String.valueOf(quality)), scratch, TIMEOUT);
-                if (result.exitCode() != 0) {
-                    throw new VerifiedCopy.CopyFailure("jpeg_encoder_failed", copy);
-                }
-                try {
-                    JpegMarkers.restore(sourceHeader, encoded, candidate);
-                    long bytes = Files.size(candidate);
-                    if (!smallEnough(sourceBytes, bytes) || best != null && bytes >= best.bytes()
-                            || !metadata.equals(ImageMetadata.jpeg(candidate))) {
-                        continue;
-                    }
-                    var decoded = LosslessImage.decode(candidate, true);
-                    if (original.getWidth() != decoded.getWidth() || original.getHeight() != decoded.getHeight()) {
-                        continue;
-                    }
-                    progress.accept("jpeg_quality_" + quality);
-                    normalize(decoded, sourceHeader.orientation(), normalized);
-                    var comparison = ToolProcess.run(metric, List.of("reference.ppm", "candidate.ppm"), scratch, TIMEOUT);
-                    if (comparison.exitCode() != 0 || comparison.stdout().truncated()) {
-                        throw new VerifiedCopy.CopyFailure("jpeg_metric_failed", copy);
-                    }
-                    double score = parseScore(comparison.stdout().text());
-                    if (acceptable(sourceBytes, bytes, score)) {
-                        best = new Measured(quality, bytes, score);
-                        if (chosen != null) {
-                            Files.move(candidate, chosen, REPLACE_EXISTING);
-                            return Optional.of(best);
-                        }
-                    }
-                } finally {
-                    Files.deleteIfExists(encoded);
-                    Files.deleteIfExists(candidate);
-                    Files.deleteIfExists(normalized);
-                }
+            progress.accept("jpeg_encode_" + quality);
+            var result = ToolProcess.run(encoder, encodingArguments(quality, progressive), work, TIMEOUT);
+            if (result.exitCode() != 0) {
+                throw new VerifiedCopy.CopyFailure("jpeg_encoder_failed", copy);
             }
-            return Optional.ofNullable(best);
+            JpegMarkers.restore(sourceHeader, encoded, candidate);
+            long bytes = Files.size(candidate);
+            if (!smallEnough(sourceBytes, bytes) || !metadata.equals(ImageMetadata.jpeg(candidate))) {
+                return OptionalLong.empty();
+            }
+            var decoded = LosslessImage.decode(candidate, true);
+            if (original.getWidth() != decoded.getWidth() || original.getHeight() != decoded.getHeight()) {
+                return OptionalLong.empty();
+            }
+            progress.accept("jpeg_quality_" + quality);
+            normalize(original, sourceHeader.orientation(), reference);
+            normalize(decoded, sourceHeader.orientation(), normalized);
+            var comparison = ToolProcess.run(metric, List.of("reference.ppm", "candidate.ppm"), work, TIMEOUT);
+            if (comparison.exitCode() != 0 || comparison.stdout().truncated()) {
+                throw new VerifiedCopy.CopyFailure("jpeg_metric_failed", copy);
+            }
+            if (!acceptable(sourceBytes, bytes, parseScore(comparison.stdout().text()))) {
+                return OptionalLong.empty();
+            }
+            Files.move(candidate, chosen, REPLACE_EXISTING);
+            return OptionalLong.of(bytes);
         } finally {
-            Files.deleteIfExists(stagedSource);
             Files.deleteIfExists(reference);
             Files.deleteIfExists(encoded);
-            Files.delete(scratch);
+            Files.deleteIfExists(candidate);
+            Files.deleteIfExists(normalized);
         }
+    }
+
+    static List<String> encodingArguments(int quality, boolean progressive) {
+        return List.of("input.jpg", "encoded.jpg", "-q", Integer.toString(quality), "-p", progressive ? "2" : "0");
     }
 
     static boolean acceptable(long source, long candidate, double score) {

@@ -12,6 +12,7 @@ import java.util.OptionalInt;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class JobJournalTest {
     @TempDir
@@ -21,7 +22,7 @@ class JobJournalTest {
     void persistsPlanSettingsAndPathsAcrossConnections() throws Exception {
         Path output = temporary.resolve("Компактный архив");
         var plan = sample(output);
-        var jpeg = new CompressionSettings(OptionalInt.empty(), CompressionSettings.VideoQuality.MAXIMUM);
+        var jpeg = new CompressionSettings(OptionalInt.of(82), CompressionSettings.VideoQuality.MAXIMUM, false);
         var jobs = new Parallelism(OptionalInt.of(1));
 
         var created = start(plan, jpeg, jobs, "test-version");
@@ -41,6 +42,22 @@ class JobJournalTest {
             assertEquals("отчёт.txt", row.getString(2));
             assertEquals(5, row.getLong(3));
             assertEquals("queued", row.getString(4));
+        }
+    }
+
+    @Test
+    void existingJournalUsesDefaultProgressiveModeBeforeAndAfterMigration() throws Exception {
+        Path output = temporary.resolve("Прежний результат");
+        start(sample(output), CompressionSettings.DEFAULT, Parallelism.AUTO, "test");
+        var workspace = JobWorkspace.forDestination(output);
+        try (var connection = JobJournal.connect(workspace.journal(), false);
+             var statement = connection.createStatement()) {
+            statement.execute("ALTER TABLE job DROP COLUMN jpeg_progressive");
+            statement.execute("PRAGMA user_version = 7");
+        }
+        assertTrue(JobJournal.status(output).compression().jpegProgressive());
+        try (var ignored = JobJournal.openForExecution(workspace)) {
+            assertTrue(JobJournal.status(output).compression().jpegProgressive());
         }
     }
 

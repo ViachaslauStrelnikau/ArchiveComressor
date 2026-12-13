@@ -20,7 +20,7 @@ import java.util.UUID;
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 
 public final class JobJournal {
-    private static final int SCHEMA_VERSION = 7;
+    private static final int SCHEMA_VERSION = 8;
     private static final int BUSY_TIMEOUT_MS = 5000;
 
     private JobJournal() {}
@@ -151,7 +151,10 @@ public final class JobJournal {
                     if (schema <= 5) {
                         statement.execute("ALTER TABLE task ADD COLUMN result_bytes INTEGER");
                     }
-                    statement.execute("ALTER TABLE job ADD COLUMN overwrite_existing INTEGER NOT NULL DEFAULT 0");
+                    if (schema <= 6) {
+                        statement.execute("ALTER TABLE job ADD COLUMN overwrite_existing INTEGER NOT NULL DEFAULT 0");
+                    }
+                    statement.execute("ALTER TABLE job ADD COLUMN jpeg_progressive INTEGER NOT NULL DEFAULT 1");
                     statement.execute("PRAGMA user_version = " + SCHEMA_VERSION);
                     connection.commit();
                     connection.setAutoCommit(true);
@@ -205,10 +208,11 @@ public final class JobJournal {
             String zipActivity = schema >= 5 ? "(SELECT COUNT(*) FROM zip_group WHERE state IN ('staging', 'publishing'))" : "0";
             String zipBytes = schema >= 5 ? "(SELECT COALESCE(SUM(result_bytes), 0) FROM zip_group WHERE state = 'archived')" : "0";
             String fileBytes = schema >= 6 ? "COALESCE(result_bytes, size)" : "size";
+            String progressive = schema >= 8 ? "jpeg_progressive" : "1";
             try (var statement = connection.createStatement();
                  var result = statement.executeQuery("""
                      SELECT job_id, input_path, output_path, jpeg_quality, video_quality, job_limit, state,
-                            source_bytes, engine_version, created_at, %s, %s AS pause_requested,
+                            source_bytes, engine_version, created_at, %s, %s AS pause_requested, %s AS jpeg_progressive,
                             (SELECT COUNT(*) FROM task) AS files,
                             (SELECT COUNT(*) FROM issue) AS issues,
                             (SELECT COUNT(*) FROM task WHERE state = 'copied') AS copied,
@@ -221,7 +225,7 @@ public final class JobJournal {
                              WHERE state IN ('copied', 'archived', 'optimized')) AS processed_bytes,
                             (SELECT COALESCE(SUM(%s), 0) FROM task WHERE state IN ('copied', 'optimized')) + %s AS result_bytes
                      FROM job WHERE singleton = 1
-                     """.formatted(tokenColumn, pauseRequested, zipQueued, zipActivity, fileBytes, zipBytes))) {
+                     """.formatted(tokenColumn, pauseRequested, progressive, zipQueued, zipActivity, fileBytes, zipBytes))) {
                 if (!result.next()) {
                     throw new IOException("В журнале отсутствует сохранённое задание.");
                 }
@@ -230,7 +234,8 @@ public final class JobJournal {
                     throw new IOException("Журнал относится к другой папке назначения.");
                 }
                 var compression = new CompressionSettings(nullableInt(result, "jpeg_quality"),
-                        CompressionSettings.VideoQuality.valueOf(result.getString("video_quality")));
+                        CompressionSettings.VideoQuality.valueOf(result.getString("video_quality")),
+                        result.getBoolean("jpeg_progressive"));
                 return new Snapshot(result.getString("job_id"), Path.of(result.getString("input_path")), output, compression,
                         new Parallelism(nullableInt(result, "job_limit")), result.getString("state"),
                         result.getLong("source_bytes"), result.getInt("files"), result.getInt("issues"),
@@ -289,7 +294,8 @@ public final class JobJournal {
                         created_at TEXT NOT NULL,
                         run_token TEXT,
                         pause_token TEXT,
-                        overwrite_existing INTEGER NOT NULL DEFAULT 0
+                        overwrite_existing INTEGER NOT NULL DEFAULT 0,
+                        jpeg_progressive INTEGER NOT NULL DEFAULT 1
                     )
                     """);
             statement.execute("""
@@ -318,8 +324,9 @@ public final class JobJournal {
                                   Parallelism jobs, String version, boolean overwriteExisting) throws SQLException {
         try (var insert = connection.prepareStatement("""
                 INSERT INTO job (singleton, job_id, input_path, output_path, jpeg_quality, video_quality,
-                                 job_limit, engine_version, profile_version, state, source_bytes, created_at, overwrite_existing)
-                VALUES (1, ?, ?, ?, ?, ?, ?, ?, 1, 'planned', ?, ?, ?)
+                                 job_limit, engine_version, profile_version, state, source_bytes, created_at, overwrite_existing,
+                                 jpeg_progressive)
+                VALUES (1, ?, ?, ?, ?, ?, ?, ?, 1, 'planned', ?, ?, ?, ?)
                 """)) {
             insert.setString(1, UUID.randomUUID().toString());
             insert.setString(2, plan.paths().input().toString());
@@ -331,6 +338,7 @@ public final class JobJournal {
             insert.setLong(8, plan.sourceBytes());
             insert.setString(9, Instant.now().toString());
             insert.setBoolean(10, overwriteExisting);
+            insert.setBoolean(11, compression.jpegProgressive());
             insert.executeUpdate();
         }
     }

@@ -43,7 +43,7 @@ final class LosslessImage {
         return new LosslessImage(binaries);
     }
 
-    Result prepare(Path input, ArchivePlan.FileTask file, Path temporary, boolean jpeg, Consumer<String> progress)
+    Result prepare(Path input, ArchivePlan.FileTask file, Path temporary, boolean jpeg, boolean progressive, Consumer<String> progress)
             throws IOException {
         progress.accept("image_prepare_lossless");
         Path tool = binaries.get(jpeg ? JPEGTRAN : OXIPNG);
@@ -60,7 +60,7 @@ final class LosslessImage {
             }
             List<String> metadata = jpeg ? ImageMetadata.jpeg(stagedSource) : ImageMetadata.png(stagedSource);
             BufferedImage original = decode(stagedSource, jpeg);
-            best = encode(tool, stagedSource, file, temporary, jpeg, metadata, original, progress);
+            best = encode(tool, stagedSource, file, temporary, jpeg, progressive, metadata, original, progress);
         } finally {
             Files.deleteIfExists(stagedSource);
         }
@@ -76,49 +76,36 @@ final class LosslessImage {
     }
 
     private static CandidateFile encode(Path tool, Path source, ArchivePlan.FileTask file, Path temporary,
-                                        boolean jpeg, List<String> metadata, BufferedImage original, Consumer<String> progress)
+                                        boolean jpeg, boolean progressive, List<String> metadata, BufferedImage original,
+                                        Consumer<String> progress)
             throws IOException {
-        CandidateFile best = null;
-        int passes = jpeg ? 2 : 1;
-        IOException rejected = null;
-        for (int pass = 0; pass < passes; pass++) {
-            Path candidate = candidatePath(temporary);
-            try {
-                progress.accept(jpeg ? "jpeg_encode_lossless" : "png_encode_lossless");
-                var args = jpeg ? new ArrayList<>(List.of("-copy", "all", "-optimize")) :
-                        new ArrayList<>(List.of("-o", "4", "--nx", "--threads", "1"));
-                if (jpeg && pass == 1) {
-                    args.add("-progressive");
-                }
-                // Relative ASCII names also work with Windows builds that use ANSI file APIs.
-                args.addAll(List.of(jpeg ? "-outfile" : "--out", candidate.getFileName().toString(), source.getFileName().toString()));
-                if (ToolProcess.run(tool, args, candidate.getParent(), Duration.ofMinutes(10)).exitCode() != 0) {
-                    throw new VerifiedCopy.CopyFailure("image_tool_failed", file.relativePath());
-                }
-                long bytes = Files.size(candidate);
-                if (bytes >= (best == null ? file.size() : best.bytes())) {
-                    throw new VerifiedCopy.CopyFailure("image_no_savings", file.relativePath());
-                }
-                progress.accept("image_verify_pixels");
-                verifyCandidate(candidate, jpeg, metadata, original, source);
-                try (var stored = FileChannel.open(candidate, WRITE, NOFOLLOW_LINKS)) {
-                    stored.force(true);
-                }
-                var verified = CandidateFile.inspect(candidate);
-                Files.move(candidate, temporary, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-                best = verified;
-            } catch (InterruptedIOException ex) {
-                throw ex;
-            } catch (IOException ex) {
-                rejected = ex;
-            } finally {
-                Files.deleteIfExists(candidate);
+        Path candidate = candidatePath(temporary);
+        try {
+            progress.accept(jpeg ? "jpeg_encode_lossless" : "png_encode_lossless");
+            var args = jpeg ? new ArrayList<>(List.of("-copy", "all", "-optimize")) :
+                    new ArrayList<>(List.of("-o", "4", "--nx", "--threads", "1"));
+            if (jpeg && progressive) {
+                args.add("-progressive");
             }
+            // Relative ASCII names also work with Windows builds that use ANSI file APIs.
+            args.addAll(List.of(jpeg ? "-outfile" : "--out", candidate.getFileName().toString(), source.getFileName().toString()));
+            if (ToolProcess.run(tool, args, candidate.getParent(), Duration.ofMinutes(10)).exitCode() != 0) {
+                throw new VerifiedCopy.CopyFailure("image_tool_failed", file.relativePath());
+            }
+            if (Files.size(candidate) >= file.size()) {
+                throw new VerifiedCopy.CopyFailure("image_no_savings", file.relativePath());
+            }
+            progress.accept("image_verify_pixels");
+            verifyCandidate(candidate, jpeg, metadata, original, source);
+            try (var stored = FileChannel.open(candidate, WRITE, NOFOLLOW_LINKS)) {
+                stored.force(true);
+            }
+            var verified = CandidateFile.inspect(candidate);
+            Files.move(candidate, temporary, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            return verified;
+        } finally {
+            Files.deleteIfExists(candidate);
         }
-        if (best == null) {
-            throw rejected;
-        }
-        return best;
     }
 
     private static void restoreReorderedMetadata(Path source, Path candidate) throws IOException {

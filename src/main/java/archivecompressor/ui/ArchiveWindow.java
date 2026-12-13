@@ -59,6 +59,7 @@ final class ArchiveWindow extends JFrame {
     private final JButton outputBrowse = new JButton("Обзор…");
     private final JComboBox<String> images = new JComboBox<>(new String[]{"Качество JPEG", LOSSLESS});
     private final JSpinner quality = new JSpinner(new SpinnerNumberModel(80, 70, 100, 1));
+    private final JCheckBox progressive = new JCheckBox("Прогрессивный", true);
     private final JComboBox<String> video = new JComboBox<>(new String[]{"Сохранить оригинал", "Максимальное качество",
             "Высокое качество", "Меньший размер"});
     private final JTextField jobs = new JTextField(AUTO, 5);
@@ -126,6 +127,10 @@ final class ArchiveWindow extends JFrame {
         imagePanel.add(images);
         imagePanel.add(Box.createHorizontalStrut(10));
         imagePanel.add(quality);
+        imagePanel.add(Box.createHorizontalStrut(10));
+        progressive.setOpaque(false);
+        progressive.setToolTipText("Сохранять JPEG в прогрессивном формате");
+        imagePanel.add(progressive);
         row(controls, "Изображения", imagePanel, null, 3);
         var videoPanel = new JPanel(new FlowLayout(FlowLayout.LEADING, 0, 0));
         videoPanel.setOpaque(false);
@@ -225,6 +230,7 @@ final class ArchiveWindow extends JFrame {
         images.addActionListener(event -> changed(false));
         video.addActionListener(event -> changed(false));
         quality.addChangeListener(event -> changed(false));
+        progressive.addActionListener(event -> changed(false));
         inputBrowse.addActionListener(event -> choose(input));
         outputBrowse.addActionListener(event -> choose(output));
         analyze.addActionListener(event -> analyze());
@@ -298,7 +304,8 @@ final class ArchiveWindow extends JFrame {
         }
         return new DesktopSettings(input.getText(), output.getText(),
                 new CompressionSettings(images.getSelectedIndex() == 1 ? OptionalInt.empty() : OptionalInt.of((int) quality.getValue()),
-                        VideoQuality.values()[video.getSelectedIndex()]), DesktopSettings.parallelism(jobs.getText()));
+                        VideoQuality.values()[video.getSelectedIndex()], progressive.isSelected()),
+                DesktopSettings.parallelism(jobs.getText()));
     }
 
     private void analyze() {
@@ -571,15 +578,21 @@ final class ArchiveWindow extends JFrame {
             case "packing_zip" -> "Создание ZIP";
             case "checking_zip" -> "Проверка ZIP";
             case "jpeg_prepare" -> "Подготовка JPEG";
-            case "jpeg_encode_80", "jpeg_encode_82", "jpeg_encode_84" -> "Jpegli · качество " + stage.substring("jpeg_encode_".length());
-            case "jpeg_quality_80", "jpeg_quality_82", "jpeg_quality_84" -> "Проверка качества · " + stage.substring("jpeg_quality_".length());
             case "jpeg_verify_output" -> "Проверка JPEG перед записью";
             case "image_prepare_lossless" -> "Подготовка изображения";
             case "jpeg_encode_lossless" -> "JPEG без потерь";
             case "png_encode_lossless" -> "Сжатие PNG";
             case "image_verify_pixels" -> "Сверка пикселей";
             case "verified" -> "Публикация";
-            default -> stage;
+            default -> {
+                if (stage.startsWith("jpeg_encode_")) {
+                    yield "Jpegli · качество " + stage.substring("jpeg_encode_".length());
+                }
+                if (stage.startsWith("jpeg_quality_")) {
+                    yield "Проверка качества · " + stage.substring("jpeg_quality_".length());
+                }
+                yield stage;
+            }
         };
     }
 
@@ -663,8 +676,9 @@ final class ArchiveWindow extends JFrame {
             component.setEnabled(editable && !unfinished);
         }
         quality.setEnabled(editable && !unfinished && images.getSelectedIndex() == 0);
+        progressive.setEnabled(editable && !unfinished);
         notice.setText(images.getSelectedIndex() == 0 || video.getSelectedIndex() != 0
-                ? "Качество JPEG 80 использует Jpegli с проверкой качества. Видео копируется." : " ");
+                ? "JPEG кодируется с выбранным качеством и проверяется. Видео копируется." : " ");
         analyze.setEnabled(editable && !unfinished && !input.getText().isBlank() && !output.getText().isBlank());
         start.setEnabled(editable && !unfinished && plan != null);
         boolean waitingForPause = pausePending || saved != null && saved.writerActive() && saved.snapshot().pauseRequested();
@@ -688,7 +702,8 @@ final class ArchiveWindow extends JFrame {
             int stored = preferences.getInt("jpeg", 80);
             return new DesktopSettings("", "",
                     new CompressionSettings(stored == 0 ? OptionalInt.empty() : OptionalInt.of(stored),
-                            VideoQuality.valueOf(preferences.get("video", VideoQuality.HIGH.name()))),
+                            VideoQuality.valueOf(preferences.get("video", VideoQuality.HIGH.name())),
+                            preferences.getBoolean("jpegProgressive", true)),
                     DesktopSettings.parallelism(preferences.get("jobs", AUTO)));
         } catch (IllegalArgumentException ex) {
             return DesktopSettings.DEFAULT;
@@ -702,6 +717,7 @@ final class ArchiveWindow extends JFrame {
             output.setText(settings.output());
             images.setSelectedIndex(settings.compression().jpegQuality().isPresent() ? 0 : 1);
             quality.setValue(settings.compression().jpegQuality().orElse(80));
+            progressive.setSelected(settings.compression().jpegProgressive());
             video.setSelectedIndex(settings.compression().videoQuality().ordinal());
             jobs.setText(settings.jobs().limit().isPresent() ? Integer.toString(settings.jobs().limit().getAsInt()) : AUTO);
         } finally {
@@ -712,6 +728,7 @@ final class ArchiveWindow extends JFrame {
     private void remember(DesktopSettings settings) {
         try {
             preferences.putInt("jpeg", settings.compression().jpegQuality().orElse(0));
+            preferences.putBoolean("jpegProgressive", settings.compression().jpegProgressive());
             preferences.put("video", settings.compression().videoQuality().name());
             preferences.put("jobs", settings.jobs().limit().isPresent() ? Integer.toString(settings.jobs().limit().getAsInt()) : AUTO);
         } catch (IllegalArgumentException | SecurityException ex) {
