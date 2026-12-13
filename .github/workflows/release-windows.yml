@@ -1,0 +1,117 @@
+name: Release Windows EXE
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'src/**'
+      - 'scripts/**'
+      - 'pom.xml'
+      - '.github/workflows/release-windows.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Run tests and build the self-extracting EXE
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sevenZip = Join-Path $env:ProgramFiles '7-Zip/7z.exe'
+          $kit = ./scripts/windows/prepare-release.ps1 -Destination 'target/release-deps' -SevenZip $sevenZip
+          $env:JAVA_HOME = $kit.JavaHome
+          & mvn.cmd --batch-mode --no-transfer-progress verify
+          if ($LASTEXITCODE -ne 0) { throw 'Maven verify failed.' }
+          ./scripts/package-windows.ps1 -Destination 'target/windows' -JavaHome $kit.JavaHome -ToolsDirectory $kit.ToolsDirectory -SfxStub $kit.SfxStub -SevenZip $sevenZip
+
+      - name: Verify the embedded runtime and compression tools
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = (Resolve-Path -LiteralPath 'target/windows/ArchiveCompress.exe').Path
+          $sha256 = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ((Get-Content -LiteralPath "$exe.sha256" -Raw).Trim() -ne "$sha256  ArchiveCompress.exe") {
+              throw 'EXE checksum mismatch.'
+          }
+          $work = Join-Path $env:RUNNER_TEMP 'archivecompress-release-smoke'
+          $image = Join-Path $work 'Extracted application'
+          $sevenZip = Join-Path $env:ProgramFiles '7-Zip/7z.exe'
+          & $sevenZip x -t7z $exe "-o$image" -y | Out-Host
+          if ($LASTEXITCODE -ne 0) { throw 'SFX extraction failed.' }
+          $env:JAVA_HOME = $null
+          $env:ARCHIVE_COMPRESS_TOOLS = $null
+          $env:Path = "$env:SystemRoot/System32;$env:SystemRoot"
+          $inputs = (New-Item -ItemType Directory -Path (Join-Path $work 'Входные файлы')).FullName
+          $output = Join-Path $work 'Выходные файлы'
+          $name = 'Контрольный документ.txt'
+          [IO.File]::WriteAllText((Join-Path $inputs $name), 'Проверка релиза ' * 4096)
+          $console = Join-Path $image 'archive-compress.exe'
+          $result = & $console run --input $inputs --output $output --format json | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $result.outcome -ne 'completed' -or $result.archived -ne 1 -or
+              $result.tools.'7z' -notlike '7-Zip 25.01*' -or $result.tools.jpegtran -notlike '*3.2.1*' -or
+              $result.tools.oxipng -notlike 'oxipng 10.2.1*') {
+              throw 'Packaged runtime or native tools failed.'
+          }
+          $restored = Join-Path $work 'Restored'
+          Expand-Archive -LiteralPath (Join-Path $output '_documents.zip') -DestinationPath $restored
+          if ((Get-FileHash -LiteralPath (Join-Path $inputs $name)).Hash -ne (Get-FileHash -LiteralPath (Join-Path $restored $name)).Hash) {
+              throw 'Archived document failed SHA-256 verification.'
+          }
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ArchiveCompress-windows-x64
+          path: |
+            target/windows/ArchiveCompress.exe
+            target/windows/ArchiveCompress.exe.sha256
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    needs: package
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: ArchiveCompress-windows-x64
+          path: dist
+
+      - name: Publish the verified Windows prerelease
+        shell: bash
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tr -d '\r' < ArchiveCompress.exe.sha256 | sha256sum --check --strict
+          build="$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
+          {
+            printf '%s\n\n' 'Испытательная сборка ArchiveCompress для Windows x64.'
+            printf '%s\n\n' 'Запустите ArchiveCompress.exe. Java 25 и утилиты сжатия уже включены.'
+            printf '[Сборка GitHub Actions](%s/%s/actions/runs/%s)\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
+          } > release-notes.md
+          gh release create "windows-build-$build" ArchiveCompress.exe ArchiveCompress.exe.sha256 \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "ArchiveCompress Windows build $build" \
+            --notes-file release-notes.md \
+            --prerelease \
+            --latest=false

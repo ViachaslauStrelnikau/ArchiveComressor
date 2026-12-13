@@ -15,6 +15,10 @@ mvn verify
 
 Для однофайловой сборки передайте дополнительно `-SfxStub` с путём к `bin/7zSD.sfx` из LZMA SDK 26.06 и `-SevenZip` с путём к 7-Zip сборочной машины. Скрипт создаёт `ArchiveCompress.exe` и `ArchiveCompress.exe.sha256`. Локально проверены запуск окна из одного файла, ZIP с кириллическим именем и удаление извлечённого образа после завершения приложения.
 
+## Автоматические релизы
+
+Workflow `Release Windows EXE` запускается после изменений кода или сборки в `master`. Доступен и ручной запуск. Сборка Windows сверяет SHA-256 дистрибутивов, выполняет `mvn verify`, извлекает образ из EXE и проверяет сжатие и распаковку документа. После повторной сверки SHA-256 отдельное задание публикует `ArchiveCompress.exe` и `ArchiveCompress.exe.sha256` как предварительный релиз `windows-build-<номер>.<попытка>`. [GitHub Releases](https://github.com/ViachaslauStrelnikau/ArchiveComressor/releases)
+
 Для сборки со сжатием документов и изображений в `-ToolsDirectory` передайте `7z.exe`, `7z.dll`, `jpegtran.exe`, DLL из той же сборки libjpeg-turbo и `oxipng.exe`. Папка `licenses` из того же каталога помещается рядом с утилитами. Запускатели ищут встроенные утилиты независимо от текущей папки. `ARCHIVE_COMPRESS_TOOLS` задаёт явный путь для локального прогона.
 
 ## Локальная приёмка
@@ -25,6 +29,6 @@ mvn verify
 
 ## Перед поставкой
 
-Для фактического комплекта приложить лицензионные тексты и уведомления поставщиков. Для 7-Zip проверить условия распространения `7z.exe` и `7z.dll`, включая исходники и лицензионную информацию конкретной сборки. Для libjpeg-turbo и Oxipng проверить включённые DLL, зависимости и соответствующие уведомления. [7-Zip](https://www.7-zip.org/license.txt) · [libjpeg-turbo 3.2.1](https://github.com/libjpeg-turbo/libjpeg-turbo/blob/3.2.1/LICENSE.md) · [Oxipng 10.2.1](https://github.com/oxipng/oxipng/blob/v10.2.1/LICENSE)
+Автоматическая сборка включает уведомления поставщиков, ссылки на точные выпуски и архив исходников 7-Zip. Сжатие с потерями проходит отдельную приёмку перед включением. [7-Zip](https://www.7-zip.org/license.txt) · [libjpeg-turbo 3.2.1](https://github.com/libjpeg-turbo/libjpeg-turbo/blob/3.2.1/LICENSE.md) · [Oxipng 10.2.1](https://github.com/oxipng/oxipng/blob/v10.2.1/LICENSE)
 
 Приёмка на целевых Windows 10/11 включает Проводник и установленный Total Commander, открытие отдельного документа из ZIP, выборочное и полное извлечение и прогон смешанного архива объёмом 50–100 ГБ. Профили с потерями ждут отдельной приёмки JPEG и воспроизведения HEVC. [План приёмки](implementation-plan.md)
