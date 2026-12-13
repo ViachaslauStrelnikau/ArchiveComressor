@@ -624,7 +624,7 @@ final class ArchiveWindow extends JFrame {
     private DesktopSettings load() {
         try {
             int stored = preferences.getInt("jpeg", 80);
-            return new DesktopSettings(preferences.get("input", ""), preferences.get("output", ""),
+            return new DesktopSettings("", "",
                     new CompressionSettings(stored == 0 ? OptionalInt.empty() : OptionalInt.of(stored),
                             VideoQuality.valueOf(preferences.get("video", VideoQuality.HIGH.name()))),
                     DesktopSettings.parallelism(preferences.get("jobs", AUTO)));
@@ -649,8 +649,6 @@ final class ArchiveWindow extends JFrame {
 
     private void remember(DesktopSettings settings) {
         try {
-            preferences.put("input", settings.input());
-            preferences.put("output", settings.output());
             preferences.putInt("jpeg", settings.compression().jpegQuality().orElse(0));
             preferences.put("video", settings.compression().videoQuality().name());
             preferences.put("jobs", settings.jobs().limit().isPresent() ? Integer.toString(settings.jobs().limit().getAsInt()) : AUTO);
