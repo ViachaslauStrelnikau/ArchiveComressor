@@ -6,6 +6,8 @@
 
 ## Сборка
 
+Для локальной сборки EXE из корня проекта запустите `build-exe.cmd`. Файл проверяет зависимости, выполняет тесты и выводит путь к EXE в новой папке внутри `%LOCALAPPDATA%\ArchiveCompress\build\output`. Для сборки нужны PowerShell 7, Maven, GitHub CLI и 7-Zip. Зависимости скачиваются и проверяются по SHA-256, загрузки повторно используются между сборками.
+
 ```powershell
 mvn verify
 ./scripts/package-windows.ps1 -Destination 'C:/Builds/ArchiveCompress' -ToolsDirectory 'C:/Builds/ArchiveTools'

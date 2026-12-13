@@ -1,0 +1,36 @@
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+
+try {
+    $project = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
+    Set-Location -LiteralPath $project
+    foreach ($command in @('gh', 'mvn.cmd')) {
+        if (-not (Get-Command $command -ErrorAction SilentlyContinue)) {
+            throw "$command was not found. Install GitHub CLI and Maven and add them to PATH."
+        }
+    }
+    $sevenZip = Join-Path $env:ProgramFiles '7-Zip/7z.exe'
+    if (-not (Test-Path -LiteralPath $sevenZip -PathType Leaf)) {
+        $command = Get-Command '7z.exe' -ErrorAction SilentlyContinue
+        if ($null -eq $command) { throw '7z.exe was not found. Install 7-Zip or add it to PATH.' }
+        $sevenZip = $command.Source
+    }
+
+    # Keep jpackage paths short and cache verified downloads between builds.
+    $buildRoot = Join-Path $env:LOCALAPPDATA 'ArchiveCompress/build'
+    $cache = Join-Path $buildRoot 'downloads'
+    $kit = & (Join-Path $PSScriptRoot 'windows/prepare-release.ps1') -Destination $buildRoot -DownloadCache $cache -SevenZip $sevenZip
+    $env:JAVA_HOME = $kit.JavaHome
+
+    & mvn.cmd --batch-mode --no-transfer-progress verify
+    if ($LASTEXITCODE -ne 0) { throw 'Maven verify failed.' }
+
+    $output = Join-Path $buildRoot ('output/build-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+    $exe = & (Join-Path $PSScriptRoot 'package-windows.ps1') -Destination $output -JavaHome $kit.JavaHome -ToolsDirectory $kit.ToolsDirectory -SfxStub $kit.SfxStub -SevenZip $sevenZip
+    Write-Host ""
+    Write-Host "Build completed: $exe"
+    Write-Host "SHA-256 file: $exe.sha256"
+} catch {
+    Write-Error $_
+    exit 1
+}
