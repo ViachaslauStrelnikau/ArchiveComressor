@@ -1,1 +1,5 @@
 /target/
+/ArchiveCompress.exe
+/ArchiveCompress.exe.sha256
+/.ArchiveCompress-*.tmp
+/.ArchiveCompress-*.tmp.sha256

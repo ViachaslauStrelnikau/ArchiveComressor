@@ -1,3 +1,5 @@
+param([switch] $SkipTests)
+
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
@@ -22,11 +24,26 @@ try {
     $kit = & (Join-Path $PSScriptRoot 'windows/prepare-release.ps1') -Destination $buildRoot -DownloadCache $cache -SevenZip $sevenZip
     $env:JAVA_HOME = $kit.JavaHome
 
-    & mvn.cmd --batch-mode --no-transfer-progress verify
+    $mavenArguments = @('--batch-mode', '--no-transfer-progress')
+    if ($SkipTests) { $mavenArguments += '-DskipTests' }
+    $mavenArguments += 'verify'
+    & mvn.cmd @mavenArguments
     if ($LASTEXITCODE -ne 0) { throw 'Maven verify failed.' }
 
     $output = Join-Path $buildRoot ('output/build-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
-    $exe = & (Join-Path $PSScriptRoot 'package-windows.ps1') -Destination $output -JavaHome $kit.JavaHome -ToolsDirectory $kit.ToolsDirectory -SfxStub $kit.SfxStub -SevenZip $sevenZip
+    $builtExe = & (Join-Path $PSScriptRoot 'package-windows.ps1') -Destination $output -JavaHome $kit.JavaHome -ToolsDirectory $kit.ToolsDirectory -SfxStub $kit.SfxStub -SevenZip $sevenZip
+    $exe = Join-Path $project 'ArchiveCompress.exe'
+    $temporaryExe = Join-Path $project ('.ArchiveCompress-' + [Guid]::NewGuid().ToString('N') + '.tmp')
+    $temporaryChecksum = "$temporaryExe.sha256"
+    try {
+        Copy-Item -LiteralPath $builtExe -Destination $temporaryExe
+        Copy-Item -LiteralPath "$builtExe.sha256" -Destination $temporaryChecksum
+        [IO.File]::Move($temporaryExe, $exe, $true)
+        [IO.File]::Move($temporaryChecksum, "$exe.sha256", $true)
+    } finally {
+        if (Test-Path -LiteralPath $temporaryExe) { Remove-Item -LiteralPath $temporaryExe }
+        if (Test-Path -LiteralPath $temporaryChecksum) { Remove-Item -LiteralPath $temporaryChecksum }
+    }
     Write-Host ""
     Write-Host "Build completed: $exe"
     Write-Host "SHA-256 file: $exe.sha256"
