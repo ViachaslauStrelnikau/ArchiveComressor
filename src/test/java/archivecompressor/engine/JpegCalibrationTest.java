@@ -9,9 +9,11 @@ import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -47,19 +49,22 @@ class JpegCalibrationTest {
     }
 
     @Test
-    void normalizesQuarterTurnWithExactPixelsAndOriginalDimensionsSwapped() throws Exception {
+    void streamsExactRgbSamplesInEveryExifOrientation() throws Exception {
         var image = new BufferedImage(3, 2, BufferedImage.TYPE_INT_RGB);
-        image.setRGB(0, 0, 0xffc04020);
-        image.setRGB(2, 1, 0xff004080);
-        Path path = temporary.resolve("rotated.png");
-
-        JpegCalibration.normalize(image, 6, path);
-        var result = ImageIO.read(path.toFile());
-
-        assertEquals(2, result.getWidth());
-        assertEquals(3, result.getHeight());
-        assertEquals(0xffc04020, result.getRGB(1, 0));
-        assertEquals(0xff004080, result.getRGB(0, 2));
+        for (int i = 1; i <= 6; i++) {
+            image.setRGB((i - 1) % 3, (i - 1) / 3, i << 16 | 0x4020);
+        }
+        String[] orientedPixels = {"123456", "321654", "654321", "456123", "142536", "415263", "635241", "362514"};
+        Path path = temporary.resolve("normalized.ppm");
+        for (int i = 0; i < orientedPixels.length; i++) {
+            JpegCalibration.normalize(image, i + 1, path);
+            var expected = new ByteArrayOutputStream();
+            expected.write((i < 4 ? "P6\n3 2\n255\n" : "P6\n2 3\n255\n").getBytes(StandardCharsets.US_ASCII));
+            for (char pixel : orientedPixels[i].toCharArray()) {
+                expected.write(new byte[]{(byte) (pixel - '0'), 0x40, 0x20});
+            }
+            assertArrayEquals(expected.toByteArray(), Files.readAllBytes(path), "EXIF " + (i + 1));
+        }
     }
 
     @Test

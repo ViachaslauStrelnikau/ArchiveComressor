@@ -221,7 +221,7 @@ public final class CopyJob {
                          String jobId, LosslessImage images, JpegCalibration jpegProfile, OptionalInt jpegQuality)
             throws IOException, SQLException {
         int limit = jobs.workers(4L * 1024 * 1024);
-        var imageSlots = new Semaphore(jobs.workers(320L * 1024 * 1024));
+        var imageSlots = new Semaphore(jobs.imageWorkers());
         int active = 0;
         long reserved = 0;
         boolean pausing = false;
@@ -344,24 +344,12 @@ public final class CopyJob {
                     }
                     try {
                         events.accept(new JobEvent.Progress(jobId, task.ordinal(), task.file().relativePath(), "optimizing_image", 0));
-                        LosslessImage.Result lossless = null;
-                        if (images.available(task.file().category())) {
-                            try {
-                                lossless = images.prepare(roots.input(), task.file(), temporary, jpeg);
-                            } catch (InterruptedIOException ex) {
-                                throw ex;
-                            } catch (IOException ex) {
-                                note = ex instanceof VerifiedCopy.CopyFailure ? errorCode(ex) : "image_io_error";
-                                removePart(temporary);
-                            }
-                        }
                         if (jpeg && jpegQuality.isPresent()) {
                             note = jpegQuality.getAsInt() == JpegCalibration.QUALITY
                                     ? "jpeg_profile_unavailable" : "jpeg_quality_uncalibrated";
                             if (jpegProfile != null) {
                                 try {
-                                    var result = jpegProfile.prepare(roots.input(), task.file(), temporary,
-                                            lossless == null ? task.file().size() : lossless.bytes());
+                                    var result = jpegProfile.prepare(roots.input(), task.file(), temporary);
                                     if (result.isPresent()) {
                                         return new Staging(task, result.get().hash(), result.get().bytes(), reservedBytes, true,
                                                 "jpegli_verified", null);
@@ -374,8 +362,16 @@ public final class CopyJob {
                                 }
                             }
                         }
-                        if (lossless != null) {
-                            return new Staging(task, lossless.hash(), lossless.bytes(), reservedBytes, true, note, null);
+                        if (images.available(task.file().category())) {
+                            try {
+                                var lossless = images.prepare(roots.input(), task.file(), temporary, jpeg);
+                                return new Staging(task, lossless.hash(), lossless.bytes(), reservedBytes, true, note, null);
+                            } catch (InterruptedIOException ex) {
+                                throw ex;
+                            } catch (IOException ex) {
+                                note = ex instanceof VerifiedCopy.CopyFailure ? errorCode(ex) : "image_io_error";
+                                removePart(temporary);
+                            }
                         }
                     } finally {
                         imageSlots.release();
