@@ -15,8 +15,11 @@ public record ArchivePaths(Path input, Path output) {
         if (!Files.isDirectory(source)) {
             throw new IOException("Исходный путь не является папкой: " + source);
         }
-        if (source.startsWith(target) || target.startsWith(source)) {
-            throw new IOException("Исходная папка и папка назначения должны быть раздельны.");
+        if (target.startsWith(source)) {
+            throw new IOException("Выходная папка не может совпадать с входной или находиться внутри неё.");
+        }
+        if (source.startsWith(target)) {
+            throw new IOException("Входная папка не может находиться внутри выходной.");
         }
         return new ArchivePaths(source, target);
     }

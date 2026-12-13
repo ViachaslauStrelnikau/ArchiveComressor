@@ -52,7 +52,10 @@ class ArchivePlannerTest {
         Path source = Files.createDirectory(temporary.resolve("source"));
 
         assertThrows(IOException.class, () -> planner.analyze(source, source, Parallelism.AUTO));
-        assertThrows(IOException.class, () -> planner.analyze(source, source.resolve("new/output"), Parallelism.AUTO));
+        Path nested = source.resolve("new/output");
+        var failure = assertThrows(IOException.class, () -> planner.analyze(source, nested, Parallelism.AUTO));
+        assertTrue(failure.getMessage().contains("Выходная папка"));
+        assertFalse(Files.exists(nested.getParent()));
         assertThrows(IOException.class, () -> planner.analyze(source, temporary, Parallelism.AUTO));
     }
 

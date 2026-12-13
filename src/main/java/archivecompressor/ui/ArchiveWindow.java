@@ -1,5 +1,6 @@
 package archivecompressor.ui;
 
+import archivecompressor.engine.ArchivePaths;
 import archivecompressor.engine.ArchivePlanner;
 import archivecompressor.engine.CompressionSettings;
 import archivecompressor.engine.CompressionSettings.VideoQuality;
@@ -248,11 +249,23 @@ final class ArchiveWindow extends JFrame {
         var chooser = new JFileChooser();
         chooser.setFileSelectionMode(JFileChooser.DIRECTORIES_ONLY);
         chooser.setDialogTitle(field == input ? "Выберите входную папку" : "Выберите папку результата");
-        if (!field.getText().isBlank()) {
-            chooser.setSelectedFile(new java.io.File(field.getText()));
+        boolean choosingOutput = field == output;
+        var sourceFolder = choosingOutput ? new java.io.File(input.getText().strip()) : null;
+        if (sourceFolder != null && !input.getText().isBlank() && sourceFolder.isDirectory()) {
+            chooser.setCurrentDirectory(sourceFolder.getAbsoluteFile());
+        } else if (!field.getText().isBlank()) {
+            chooser.setSelectedFile(new java.io.File(field.getText().strip()));
         }
         if (chooser.showOpenDialog(this) == JFileChooser.APPROVE_OPTION) {
-            field.setText(chooser.getSelectedFile().getAbsolutePath());
+            Path selected = chooser.getSelectedFile().toPath();
+            try {
+                if (choosingOutput && !input.getText().isBlank()) {
+                    ArchivePaths.resolve(DesktopSettings.path(input.getText()), selected);
+                }
+                field.setText(selected.toAbsolutePath().toString());
+            } catch (IOException | IllegalArgumentException ex) {
+                showError(ex);
+            }
         }
     }
 
@@ -302,7 +315,8 @@ final class ArchiveWindow extends JFrame {
             overall.setString("Сканирование");
             refreshControls();
             background(() -> {
-                JobControl.checkNewDestination(destination);
+                var paths = ArchivePaths.resolve(source, destination);
+                JobControl.checkNewDestination(paths.output());
                 return new ArchivePlanner().analyze(source, destination, chosen.jobs(), scanner::set);
             }, result -> {
                 phase = Phase.IDLE;
