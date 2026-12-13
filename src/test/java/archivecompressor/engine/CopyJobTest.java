@@ -4,6 +4,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
@@ -11,6 +12,7 @@ import java.time.Instant;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -42,6 +44,21 @@ class CopyJobTest {
         assertEquals(originalHash, VerifiedCopy.hash(input.resolve("файл.txt")));
         assertEquals(Files.getLastModifiedTime(input.resolve("файл.txt")), Files.getLastModifiedTime(output.resolve("файл.txt")));
         assertTrue(Files.isDirectory(output.resolve("пустая папка")));
+    }
+
+    @Test
+    void removesCompletedWorkspaceAndRetainsReportAndStatus() throws Exception {
+        var workspace = JobWorkspace.forDestination(output);
+
+        var outcome = engine.start(input, output, CompressionSettings.DEFAULT, Parallelism.AUTO, "test");
+
+        assertFalse(Files.exists(workspace.serviceDirectory()));
+        assertTrue(Files.readString(outcome.report().orElseThrow()).contains("файл.txt"));
+        assertEquals(outcome, JobJournal.status(output));
+        assertEquals(new JobControl.Saved(outcome, false), JobControl.find(output).orElseThrow());
+        assertEquals(outcome, JobControl.pause(output));
+        assertThrows(IOException.class, () -> engine.resume(output));
+        assertFalse(Files.exists(workspace.serviceDirectory()));
     }
 
     @Test

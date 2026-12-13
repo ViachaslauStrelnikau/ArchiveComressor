@@ -16,15 +16,36 @@ public final class JobControl {
 
     public static Optional<Saved> find(Path output) throws IOException, SQLException {
         var workspace = JobWorkspace.forDestination(output);
-        if (!Files.exists(workspace.journal(), NOFOLLOW_LINKS)) {
-            return Optional.empty();
+        try {
+            if (Files.exists(workspace.journal(), NOFOLLOW_LINKS)) {
+                var snapshot = JobJournal.current(workspace);
+                return Optional.of(new Saved(snapshot, !JobJournal.completed(snapshot) && workspace.writerActive()));
+            }
+        } catch (IOException | SQLException failure) {
+            var completed = JobHistory.find(workspace);
+            if (completed.isPresent()) {
+                return completed.map(snapshot -> new Saved(snapshot, false));
+            }
+            throw failure;
         }
-        return Optional.of(new Saved(JobJournal.read(workspace), workspace.writerActive()));
+        return JobHistory.find(workspace).map(snapshot -> new Saved(snapshot, false));
     }
 
     public static JobJournal.Snapshot pause(Path output) throws IOException, SQLException, InterruptedException {
         JobWorkspace workspace = JobWorkspace.forDestination(output);
-        var observed = JobJournal.read(workspace);
+        try {
+            return pause(workspace);
+        } catch (IOException | SQLException failure) {
+            var completed = JobHistory.find(workspace);
+            if (completed.isPresent()) {
+                return completed.get();
+            }
+            throw failure;
+        }
+    }
+
+    private static JobJournal.Snapshot pause(JobWorkspace workspace) throws IOException, SQLException, InterruptedException {
+        var observed = JobJournal.current(workspace);
         String token = observed.runToken();
         if (isRunning(observed.state()) && token != null && workspace.writerActive()) {
             try (var connection = JobJournal.connect(workspace.journal(), false);
@@ -41,13 +62,13 @@ public final class JobControl {
         }
 
         while (true) {
-            var current = JobJournal.read(workspace);
+            var current = JobJournal.current(workspace);
             if (!Objects.equals(token, current.runToken())
                     || !isRunning(current.state()) && !current.state().equals("paused")) {
                 return current;
             }
             if (!workspace.writerActive()) {
-                return JobJournal.read(workspace);
+                return JobJournal.current(workspace);
             }
             Thread.sleep(100);
         }

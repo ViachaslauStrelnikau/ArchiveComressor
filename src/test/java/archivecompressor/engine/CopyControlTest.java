@@ -69,12 +69,15 @@ class CopyControlTest {
         assertEquals(1, JobJournal.status(output).copied());
         assertEquals("paused", JobControl.pause(output).state());
         assertFalse(Files.exists(output.resolve("second.txt")));
+        var workspace = JobWorkspace.forDestination(output);
+        assertTrue(Files.exists(workspace.journal()));
 
         var revised = new Parallelism(OptionalInt.of(2));
         var done = copy.resume(output, Optional.of(revised), new CopyJob.Cancellation());
         assertEquals("completed", done.state());
         assertEquals(revised, done.jobs());
         assertEquals(2, done.copied());
+        assertFalse(Files.exists(workspace.serviceDirectory()));
     }
 
     @Test

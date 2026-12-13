@@ -73,6 +73,12 @@ jobs:
           if ((Get-FileHash -LiteralPath (Join-Path $inputs $name)).Hash -ne (Get-FileHash -LiteralPath (Join-Path $restored $name)).Hash) {
               throw 'Archived document failed SHA-256 verification.'
           }
+          $status = & $console status --output $output --format json | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $status.jobId -ne $result.jobId -or
+              -not (Test-Path -LiteralPath $status.reportPath -PathType Leaf) -or
+              (Get-ChildItem -LiteralPath $work -Directory -Force -Filter '.archive-compress-*')) {
+              throw 'Completed workspace was not cleaned up or the final report was lost.'
+          }
 
       - uses: actions/upload-artifact@v7
         with:

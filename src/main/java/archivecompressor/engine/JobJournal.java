@@ -32,7 +32,27 @@ public final class JobJournal {
                            int optimized, long resultBytes, boolean pauseRequested) {}
 
     public static Snapshot status(Path output) throws IOException, SQLException {
-        return read(JobWorkspace.forDestination(output));
+        return current(JobWorkspace.forDestination(output));
+    }
+
+    static Snapshot current(JobWorkspace workspace) throws IOException, SQLException {
+        var completed = JobHistory.find(workspace);
+        if (completed.isPresent()) {
+            return completed.get();
+        }
+        try {
+            return read(workspace);
+        } catch (IOException | SQLException failure) {
+            completed = JobHistory.find(workspace);
+            if (completed.isPresent()) {
+                return completed.get();
+            }
+            throw failure;
+        }
+    }
+
+    static boolean completed(Snapshot snapshot) {
+        return snapshot.state().equals("completed") || snapshot.state().equals("completed_with_exceptions");
     }
 
     static void initialize(JobWorkspace workspace, ArchivePlan plan, CompressionSettings compression, Parallelism jobs,

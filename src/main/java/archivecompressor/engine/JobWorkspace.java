@@ -19,6 +19,8 @@ import static java.nio.file.StandardOpenOption.CREATE;
 import static java.nio.file.StandardOpenOption.WRITE;
 
 public record JobWorkspace(Path destination, Path serviceDirectory) {
+    private static final String SERVICE_PREFIX = ".archive-compress-";
+
     public static JobWorkspace forDestination(Path destination) throws IOException {
         Path real = ArchivePaths.resolveDestination(destination);
         if (real.getParent() == null) {
@@ -27,7 +29,7 @@ public record JobWorkspace(Path destination, Path serviceDirectory) {
         try {
             var digest = MessageDigest.getInstance("SHA-256");
             byte[] key = digest.digest(real.toString().toLowerCase(Locale.ROOT).getBytes(StandardCharsets.UTF_8));
-            String directory = ".archive-compress-" + HexFormat.of().formatHex(key, 0, 16);
+            String directory = SERVICE_PREFIX + HexFormat.of().formatHex(key, 0, 16);
             return new JobWorkspace(real, real.resolveSibling(directory));
         } catch (NoSuchAlgorithmException ex) {
             throw new IllegalStateException("SHA-256 unavailable", ex);
@@ -42,6 +44,10 @@ public record JobWorkspace(Path destination, Path serviceDirectory) {
         return serviceDirectory.resolve("report.csv");
     }
 
+    String key() {
+        return serviceDirectory.getFileName().toString().substring(SERVICE_PREFIX.length());
+    }
+
     public Lock lock() throws IOException {
         Files.createDirectories(serviceDirectory.getParent());
         try {
@@ -49,7 +55,15 @@ public record JobWorkspace(Path destination, Path serviceDirectory) {
         } catch (FileAlreadyExistsException ignored) {
             requireServiceDirectory();
         }
-        FileChannel channel = FileChannel.open(serviceDirectory.resolve("writer.lock"), CREATE, WRITE, NOFOLLOW_LINKS);
+        return acquire(FileChannel.open(serviceDirectory.resolve("writer.lock"), CREATE, WRITE, NOFOLLOW_LINKS));
+    }
+
+    Lock lockExisting() throws IOException {
+        requireServiceDirectory();
+        return acquire(FileChannel.open(serviceDirectory.resolve("writer.lock"), WRITE, NOFOLLOW_LINKS));
+    }
+
+    private Lock acquire(FileChannel channel) throws IOException {
         try {
             try {
                 FileLock lock = channel.tryLock();

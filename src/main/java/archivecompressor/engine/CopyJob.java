@@ -89,13 +89,17 @@ public final class CopyJob {
         if (!workspace.destination().equals(plan.paths().output())) {
             throw new IOException("Путь назначения изменился после анализа.");
         }
+        requireNewJob(workspace);
+        JobJournal.Snapshot result;
         try (var ignored = workspace.lock()) {
+            requireNewJob(workspace);
             var tools = NativeTools.inspect(NativeTools.configuredDirectory());
             JobJournal.initialize(workspace, plan, compression, jobs, version, tools);
             var stored = JobJournal.read(workspace);
             events.accept(new JobEvent.PlanReady(stored.jobId(), plan.files().size(), plan.sourceBytes(), plan.requiredBytes()));
-            return execute(workspace, jobs, cancellation);
+            result = executeAndStore(workspace, jobs, cancellation);
         }
+        return cleanCompletedWorkspace(workspace, result);
     }
 
     public JobJournal.Snapshot resume(Path output) throws IOException, SQLException {
@@ -105,14 +109,40 @@ public final class CopyJob {
     public JobJournal.Snapshot resume(Path output, Optional<Parallelism> jobs, Cancellation cancellation)
             throws IOException, SQLException {
         JobWorkspace workspace = JobWorkspace.forDestination(output);
-        JobJournal.status(output);
-        try (var ignored = workspace.lock()) {
-            var stored = JobJournal.read(workspace);
-            if (stored.state().startsWith("completed")) {
-                throw new IOException("Задание уже завершено.");
-            }
-            return execute(workspace, jobs.orElse(stored.jobs()), cancellation);
+        requireUnfinished(JobJournal.status(output));
+        JobJournal.Snapshot result;
+        try (var ignored = workspace.lockExisting()) {
+            var stored = JobJournal.status(output);
+            requireUnfinished(stored);
+            result = executeAndStore(workspace, jobs.orElse(stored.jobs()), cancellation);
         }
+        return cleanCompletedWorkspace(workspace, result);
+    }
+
+    private static void requireNewJob(JobWorkspace workspace) throws IOException, SQLException {
+        if (JobHistory.find(workspace).isPresent()) {
+            throw new IOException("В назначении уже есть завершённое задание. Выберите другую папку.");
+        }
+    }
+
+    private static void requireUnfinished(JobJournal.Snapshot snapshot) throws IOException {
+        if (JobJournal.completed(snapshot)) {
+            throw new IOException("Задание уже завершено.");
+        }
+    }
+
+    private JobJournal.Snapshot executeAndStore(JobWorkspace workspace, Parallelism jobs, Cancellation cancellation)
+            throws IOException, SQLException {
+        var result = execute(workspace, jobs, cancellation);
+        return JobJournal.completed(result) ? JobHistory.store(workspace, result) : result;
+    }
+
+    private static JobJournal.Snapshot cleanCompletedWorkspace(JobWorkspace workspace, JobJournal.Snapshot result)
+            throws IOException {
+        if (JobJournal.completed(result)) {
+            JobHistory.removeWorkspace(workspace);
+        }
+        return result;
     }
 
     private JobJournal.Snapshot execute(JobWorkspace workspace, Parallelism jobs, Cancellation cancellation)
