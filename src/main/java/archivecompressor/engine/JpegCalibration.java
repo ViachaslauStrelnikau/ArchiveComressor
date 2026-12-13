@@ -11,6 +11,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
@@ -49,10 +50,10 @@ final class JpegCalibration {
     }
 
     Optional<Measured> measure(Path copy, Path work) throws IOException {
-        return measure(copy, work, null);
+        return measure(copy, work, null, unused -> {});
     }
 
-    Optional<LosslessImage.Result> prepare(Path input, ArchivePlan.FileTask file, Path temporary)
+    Optional<LosslessImage.Result> prepare(Path input, ArchivePlan.FileTask file, Path temporary, Consumer<String> progress)
             throws IOException {
         Path work = Files.createTempDirectory(scratchRoot(input, temporary.getParent()), "jpeg-input-");
         Path verified = work.resolve("input.jpg");
@@ -61,11 +62,13 @@ final class JpegCalibration {
         try {
             CandidateFile candidate;
             try {
+                progress.accept("jpeg_prepare");
                 String sourceHash = VerifiedCopy.stage(input, file, verified);
-                var measured = measure(verified, work, chosen);
+                var measured = measure(verified, work, chosen, progress);
                 if (measured.isEmpty()) {
                     return Optional.empty();
                 }
+                progress.accept("jpeg_verify_output");
                 if (!sourceHash.equals(VerifiedCopy.sourceHash(input, file))) {
                     throw new VerifiedCopy.CopyFailure("source_changed", input.resolve(file.relativePath()));
                 }
@@ -102,7 +105,7 @@ final class JpegCalibration {
         return systemTemp;
     }
 
-    private Optional<Measured> measure(Path copy, Path work, Path chosen)
+    private Optional<Measured> measure(Path copy, Path work, Path chosen, Consumer<String> progress)
             throws IOException {
         List<String> metadata = ImageMetadata.jpeg(copy);
         var sourceHeader = JpegMarkers.source(copy);
@@ -127,6 +130,7 @@ final class JpegCalibration {
             normalize(original, sourceHeader.orientation(), reference);
             Measured best = null;
             for (int quality : QUALITIES) {
+                progress.accept("jpeg_encode_" + quality);
                 var result = ToolProcess.run(encoder, List.of("source.jpg", "encoded.jpg", "-q", String.valueOf(quality)), scratch, TIMEOUT);
                 if (result.exitCode() != 0) {
                     throw new VerifiedCopy.CopyFailure("jpeg_encoder_failed", copy);
@@ -142,6 +146,7 @@ final class JpegCalibration {
                     if (original.getWidth() != decoded.getWidth() || original.getHeight() != decoded.getHeight()) {
                         continue;
                     }
+                    progress.accept("jpeg_quality_" + quality);
                     normalize(decoded, sourceHeader.orientation(), normalized);
                     var comparison = ToolProcess.run(metric, List.of("reference.ppm", "candidate.ppm"), scratch, TIMEOUT);
                     if (comparison.exitCode() != 0 || comparison.stdout().truncated()) {

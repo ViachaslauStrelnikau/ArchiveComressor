@@ -14,6 +14,7 @@ import java.util.Arrays;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 
 import static archivecompressor.engine.NativeTools.Tool.JPEGTRAN;
 import static archivecompressor.engine.NativeTools.Tool.OXIPNG;
@@ -41,7 +42,9 @@ final class LosslessImage {
         return new LosslessImage(binaries);
     }
 
-    Result prepare(Path input, ArchivePlan.FileTask file, Path temporary, boolean jpeg) throws IOException {
+    Result prepare(Path input, ArchivePlan.FileTask file, Path temporary, boolean jpeg, Consumer<String> progress)
+            throws IOException {
+        progress.accept("image_prepare_lossless");
         Path tool = binaries.get(jpeg ? JPEGTRAN : OXIPNG);
         if (tool == null) {
             throw new VerifiedCopy.CopyFailure("image_tool_unavailable", file.relativePath());
@@ -56,7 +59,7 @@ final class LosslessImage {
             }
             List<String> metadata = jpeg ? ImageMetadata.jpeg(stagedSource) : ImageMetadata.png(stagedSource);
             BufferedImage original = decode(stagedSource, jpeg);
-            best = encode(tool, stagedSource.getFileName(), file, temporary, jpeg, metadata, original);
+            best = encode(tool, stagedSource.getFileName(), file, temporary, jpeg, metadata, original, progress);
         } finally {
             Files.deleteIfExists(stagedSource);
         }
@@ -72,13 +75,15 @@ final class LosslessImage {
     }
 
     private static CandidateFile encode(Path tool, Path sourceName, ArchivePlan.FileTask file, Path temporary,
-                                        boolean jpeg, List<String> metadata, BufferedImage original) throws IOException {
+                                        boolean jpeg, List<String> metadata, BufferedImage original, Consumer<String> progress)
+            throws IOException {
         CandidateFile best = null;
         int passes = jpeg ? 2 : 1;
         IOException rejected = null;
         for (int pass = 0; pass < passes; pass++) {
             Path candidate = candidatePath(temporary);
             try {
+                progress.accept(jpeg ? "jpeg_encode_lossless" : "png_encode_lossless");
                 var args = jpeg ? new ArrayList<>(List.of("-copy", "all", "-optimize")) :
                         new ArrayList<>(List.of("-o", "4", "--nx", "--threads", "1"));
                 if (jpeg && pass == 1) {
@@ -93,6 +98,7 @@ final class LosslessImage {
                 if (bytes >= (best == null ? file.size() : best.bytes())) {
                     throw new VerifiedCopy.CopyFailure("image_no_savings", file.relativePath());
                 }
+                progress.accept("image_verify_pixels");
                 verifyCandidate(candidate, jpeg, metadata, original);
                 try (var stored = FileChannel.open(candidate, WRITE, NOFOLLOW_LINKS)) {
                     stored.force(true);

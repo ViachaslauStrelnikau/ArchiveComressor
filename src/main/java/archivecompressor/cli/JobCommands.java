@@ -164,7 +164,7 @@ final class JobCommands {
             if (request.format() == Cli.Format.JSON) {
                 return;
             }
-            if (event instanceof JobEvent.Progress) {
+            if (request.format() == Cli.Format.TEXT && event instanceof JobEvent.Progress) {
                 long now = System.nanoTime();
                 if (lastProgress != 0 && now - lastProgress < TimeUnit.MILLISECONDS.toNanos(250)) {
                     return;

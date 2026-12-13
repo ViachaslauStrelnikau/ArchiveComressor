@@ -25,6 +25,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -162,6 +163,7 @@ final class ArchiveWindow extends JFrame {
         tasks.setFillsViewportHeight(true);
         tasks.setRowHeight(23);
         tasks.getColumnModel().getColumn(0).setPreferredWidth(340);
+        tasks.getColumnModel().getColumn(1).setPreferredWidth(175);
         tasks.getColumnModel().getColumn(2).setPreferredWidth(155);
         tasks.getColumnModel().getColumn(2).setCellRenderer(new TaskProgress());
         tasks.getColumnModel().getColumn(3).setPreferredWidth(60);
@@ -501,11 +503,20 @@ final class ArchiveWindow extends JFrame {
                 case JobEvent.Pausing waiting -> log("Ожидание завершения активных заданий");
             }
         }
-        rows.setRowCount(0);
+        if (rows.getRowCount() != active.size()) {
+            rows.setRowCount(active.size());
+        }
+        int row = 0;
+        long now = System.nanoTime();
         for (var entry : active.values()) {
             var event = entry.event();
-            rows.addRow(new Object[]{event.relativePath(), stage(event.stage()), event,
-                    elapsed(System.nanoTime() - entry.started())});
+            Object[] cells = {event.relativePath(), stage(event.stage()), event, elapsed(now - entry.started())};
+            for (int column = 0; column < cells.length; column++) {
+                if (!Objects.equals(rows.getValueAt(row, column), cells[column])) {
+                    rows.setValueAt(cells[column], row, column);
+                }
+            }
+            row++;
         }
     }
 
@@ -518,7 +529,14 @@ final class ArchiveWindow extends JFrame {
             case "checking_zip_sources" -> "Чтение документов";
             case "packing_zip" -> "Создание ZIP";
             case "checking_zip" -> "Проверка ZIP";
-            case "optimizing_image" -> "Оптимизация";
+            case "jpeg_prepare" -> "Подготовка JPEG";
+            case "jpeg_encode_80", "jpeg_encode_82", "jpeg_encode_84" -> "Jpegli · качество " + stage.substring("jpeg_encode_".length());
+            case "jpeg_quality_80", "jpeg_quality_82", "jpeg_quality_84" -> "Проверка качества · " + stage.substring("jpeg_quality_".length());
+            case "jpeg_verify_output" -> "Проверка JPEG перед записью";
+            case "image_prepare_lossless" -> "Подготовка изображения";
+            case "jpeg_encode_lossless" -> "JPEG без потерь";
+            case "png_encode_lossless" -> "Сжатие PNG";
+            case "image_verify_pixels" -> "Сверка пикселей";
             case "verified" -> "Публикация";
             default -> stage;
         };
@@ -574,14 +592,15 @@ final class ArchiveWindow extends JFrame {
                     size(snapshot.resultBytes()), size(snapshot.processedBytes() - snapshot.resultBytes())));
         } else {
             long runtime = started == 0 ? 0 : (stoppedAt == 0 ? System.nanoTime() : stoppedAt) - started;
-            String duration = started == 0 ? "" : " · " + elapsed(runtime);
+            String duration = started == 0 ? "" : " · Прошло " + elapsed(runtime);
             if (phase == Phase.RUNNING && !snapshot.pauseRequested()) {
                 var estimate = snapshot.archived() == 0 && snapshot.optimized() == 0 && snapshot.copied() >= 2
                         ? DesktopSettings.estimateSeconds(snapshot.sourceBytes() - snapshot.processedBytes(),
                                 snapshot.processedBytes() - initialBytes, runtime)
                         : java.util.OptionalLong.empty();
-                duration += estimate.isPresent() ? " · Осталось ≈ " + elapsed(estimate.getAsLong() * 1_000_000_000L)
-                        : " · Время рассчитывается";
+                if (estimate.isPresent()) {
+                    duration += " · Осталось ≈ " + elapsed(estimate.getAsLong() * 1_000_000_000L);
+                }
             }
             int activeJobs = saved.writerActive() ? snapshot.active() : 0;
             int queuedJobs = snapshot.queued() + snapshot.active() - activeJobs;

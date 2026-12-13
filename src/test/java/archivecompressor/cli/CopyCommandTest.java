@@ -59,6 +59,9 @@ class CopyCommandTest {
         assertTrue(lines.getFirst().contains("\"event\":\"plan_ready\""));
         assertTrue(lines.get(1).contains("\"event\":\"job_started\""));
         assertTrue(lines.stream().anyMatch(line -> line.contains("\"event\":\"task_progress\"")));
+        assertTrue(lines.stream().anyMatch(line -> line.contains("\"stage\":\"checking_source\"")));
+        assertTrue(lines.stream().anyMatch(line -> line.contains("\"stage\":\"checking_result\"")));
+        assertTrue(lines.stream().anyMatch(line -> line.contains("\"stage\":\"verified\"")));
         assertTrue(lines.get(lines.size() - 2).contains("\"event\":\"task_finished\""));
         assertTrue(lines.getLast().contains("\"event\":\"summary\""));
         assertEquals("", err.toString());
