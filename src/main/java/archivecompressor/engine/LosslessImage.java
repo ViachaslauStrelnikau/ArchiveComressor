@@ -1,6 +1,7 @@
 package archivecompressor.engine;
 
 import javax.imageio.ImageIO;
+import javax.imageio.ImageReader;
 import javax.imageio.stream.FileImageInputStream;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
@@ -171,22 +172,44 @@ final class LosslessImage {
         }
     }
 
-    static BufferedImage decode(Path path, boolean jpeg) throws IOException {
+    static long pixelCount(Path path, boolean jpeg) throws IOException {
+        var reader = reader(path, jpeg);
+        try (var input = new FileImageInputStream(path.toFile())) {
+            reader.setInput(input, true, true);
+            return checkedPixelCount(path, reader);
+        } catch (IllegalArgumentException | IndexOutOfBoundsException ex) {
+            throw new IOException("Повреждённое изображение.", ex);
+        } finally {
+            reader.dispose();
+        }
+    }
+
+    private static ImageReader reader(Path path, boolean jpeg) throws IOException {
         var readers = ImageIO.getImageReadersByFormatName(jpeg ? "JPEG" : "PNG");
         if (!readers.hasNext()) {
             throw new VerifiedCopy.CopyFailure("image_decoder_unavailable", path);
         }
-        var reader = readers.next();
+        return readers.next();
+    }
+
+    private static long checkedPixelCount(Path path, ImageReader reader) throws IOException {
+        int width = reader.getWidth(0);
+        int height = reader.getHeight(0);
+        long pixels = (long) width * height;
+        long maximumPixels = Math.min(40_000_000, Runtime.getRuntime().maxMemory() / 64);
+        if (width <= 0 || height <= 0 || pixels > maximumPixels || width > 100_000) {
+            throw new VerifiedCopy.CopyFailure("image_decoding_limit", path);
+        }
+        return pixels;
+    }
+
+    static BufferedImage decode(Path path, boolean jpeg) throws IOException {
+        var reader = reader(path, jpeg);
         try (var input = new FileImageInputStream(path.toFile())) {
             reader.setInput(input, true, true);
             var warnings = new ArrayList<String>();
             reader.addIIOReadWarningListener((source, warning) -> warnings.add(warning));
-            int width = reader.getWidth(0);
-            int height = reader.getHeight(0);
-            long maximumPixels = Math.min(40_000_000, Runtime.getRuntime().maxMemory() / 64);
-            if (width <= 0 || height <= 0 || (long) width * height > maximumPixels || width > 100_000) {
-                throw new VerifiedCopy.CopyFailure("image_decoding_limit", path);
-            }
+            checkedPixelCount(path, reader);
             var result = reader.read(0);
             if (!warnings.isEmpty()) {
                 throw new VerifiedCopy.CopyFailure("image_decoder_warning", path);

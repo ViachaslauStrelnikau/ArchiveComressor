@@ -19,4 +19,6 @@ public sealed interface JobEvent {
     record Finished(String jobId, long taskId, Path relativePath, String outcome, String errorCode) implements JobEvent {}
 
     record Pausing(String jobId) implements JobEvent {}
+
+    record WaitingForMemory(String jobId) implements JobEvent {}
 }

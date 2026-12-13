@@ -91,6 +91,7 @@ final class ArchiveWindow extends JFrame {
     private boolean reading;
     private boolean restoring;
     private boolean engineStarted;
+    private boolean waitingForMemory;
     private boolean pausePending;
     private boolean closing;
 
@@ -360,6 +361,7 @@ final class ArchiveWindow extends JFrame {
             }
             phase = Phase.RUNNING;
             engineStarted = false;
+            waitingForMemory = false;
             runOutput = destination;
             plan = null;
             active.clear();
@@ -522,8 +524,11 @@ final class ArchiveWindow extends JFrame {
                     log("Обработка началась");
                     refreshControls();
                 }
-                case JobEvent.Progress progress -> active.compute(progress.taskId(), (id, was) ->
-                        new Active(progress, was == null ? System.nanoTime() : was.started()));
+                case JobEvent.Progress progress -> {
+                    waitingForMemory = false;
+                    active.compute(progress.taskId(), (id, was) ->
+                            new Active(progress, was == null ? System.nanoTime() : was.started()));
+                }
                 case JobEvent.Finished completed -> {
                     active.remove(completed.taskId());
                     if (completed.outcome().equals("failed")) {
@@ -533,6 +538,10 @@ final class ArchiveWindow extends JFrame {
                     }
                 }
                 case JobEvent.Pausing waiting -> log("Ожидание завершения активных заданий");
+                case JobEvent.WaitingForMemory waiting -> {
+                    waitingForMemory = true;
+                    log("Ожидание свободной памяти для обработки изображения");
+                }
             }
         }
         if (rows.getRowCount() != active.size()) {
@@ -604,7 +613,8 @@ final class ArchiveWindow extends JFrame {
                 case "stopped" -> "Остановлено";
                 case "running", "pausing" -> saved.writerActive()
                         ? pausePending || snapshot.pauseRequested() || snapshot.state().equals("pausing")
-                            ? "Ожидание паузы" : "Обработка архива"
+                            ? "Ожидание паузы"
+                            : phase == Phase.RUNNING && waitingForMemory ? "Ожидание свободной памяти" : "Обработка архива"
                         : "Прерванное задание";
                 default -> "Сохранённое задание";
             };

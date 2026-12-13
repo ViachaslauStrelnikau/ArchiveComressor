@@ -3,27 +3,64 @@ package archivecompressor.engine;
 import org.junit.jupiter.api.Test;
 
 import java.util.OptionalInt;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ParallelismTest {
     @Test
-    void autoUsesAllAvailableLogicalProcessorsWithinTheMemoryBudget() {
+    void automaticAndExplicitLimitsLeaveOneLogicalProcessorFreeWhenPossible() {
         long mib = 1024 * 1024;
-        assertEquals(24, Parallelism.AUTO.workers(24, 1024 * mib, 32 * mib));
+        assertEquals(23, Parallelism.AUTO.workers(24, 1024 * mib, 32 * mib));
+        assertEquals(23, new Parallelism(OptionalInt.of(24)).workers(24, 1024 * mib, 32 * mib));
+        assertEquals(1, Parallelism.AUTO.workers(1, 1024 * mib, 32 * mib));
         assertEquals(4, Parallelism.AUTO.workers(24, 128 * mib, 32 * mib));
         assertEquals(1, Parallelism.AUTO.workers(24, 16 * mib, 32 * mib));
         assertEquals(3, new Parallelism(OptionalInt.of(3)).workers(24, 1024 * mib, 32 * mib));
     }
 
     @Test
-    void imageBudgetPreservesDesktopCapacityAndHonorsExplicitLimits() {
+    void jpegBudgetCanReachCpuLimitWithThePackagedHeapAndSufficientSystemMemory() {
+        long mib = 1024L * 1024;
+        var budget = new ImageMemoryBudget(2560 * mib, () -> 32_768 * mib);
+        var photo = ImageMemoryBudget.Cost.forImage(12_000_000, true, true);
+        for (int i = 0; i < 23; i++) {
+            assertTrue(budget.tryReserve(photo));
+        }
+        assertFalse(budget.tryReserve(photo));
+        budget.release(photo);
+        assertTrue(budget.tryReserve(photo));
+    }
+
+    @Test
+    void jpegBudgetTracksLiveMemoryAndReservesSpaceForWorkersStillStarting() {
         long gib = 1024L * 1024 * 1024;
-        assertEquals(4, Parallelism.AUTO.imageWorkers(24, 8 * gib));
-        assertEquals(1, Parallelism.AUTO.imageWorkers(4, 8 * gib));
-        assertEquals(1, Parallelism.AUTO.imageWorkers(1, 8 * gib));
-        assertEquals(2, Parallelism.AUTO.imageWorkers(24, 2 * gib));
-        assertEquals(1, new Parallelism(OptionalInt.of(1)).imageWorkers(24, 8 * gib));
-        assertEquals(6, new Parallelism(OptionalInt.of(6)).imageWorkers(24, 8 * gib));
+        var free = new AtomicLong(5 * gib);
+        var budget = new ImageMemoryBudget(2560 * 1024L * 1024, free::get);
+        var large = ImageMemoryBudget.Cost.forImage(34_000_000, true, true);
+        var photo = ImageMemoryBudget.Cost.forImage(12_000_000, true, true);
+        assertTrue(budget.tryReserve(large));
+        assertFalse(budget.tryReserve(photo));
+        budget.release(large);
+
+        assertTrue(budget.tryReserve(photo));
+        free.set(2 * gib);
+        assertFalse(budget.tryReserve(photo));
+        budget.release(photo);
+        assertFalse(budget.tryReserve(photo));
+        free.set(6 * gib);
+        assertTrue(budget.tryReserve(photo));
+    }
+
+    @Test
+    void missingSystemMemoryInformationAllowsOneImageAtATime() {
+        var budget = new ImageMemoryBudget(2560 * 1024L * 1024, () -> -1);
+        var photo = ImageMemoryBudget.Cost.forImage(12_000_000, true, true);
+        assertTrue(budget.tryReserve(photo));
+        assertFalse(budget.tryReserve(photo));
+        budget.release(photo);
+        assertTrue(budget.tryReserve(photo));
     }
 }

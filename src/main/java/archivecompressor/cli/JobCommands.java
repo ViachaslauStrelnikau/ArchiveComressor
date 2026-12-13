@@ -182,6 +182,7 @@ final class JobCommands {
                         }
                     }
                     case JobEvent.Pausing ignored -> err.println("Ожидание паузы.");
+                    case JobEvent.WaitingForMemory ignored -> err.println("Ожидание свободной памяти для обработки изображения.");
                 }
                 return;
             }
@@ -220,6 +221,7 @@ final class JobCommands {
                     }
                 }
                 case JobEvent.Pausing ignored -> data.put("event", "job_pausing");
+                case JobEvent.WaitingForMemory ignored -> data.put("event", "job_waiting_for_memory");
             }
             out.println(Json.encode(data));
         }

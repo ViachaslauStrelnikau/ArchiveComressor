@@ -66,7 +66,7 @@ try {
         '--main-jar', 'archive-compress.jar'
         '--main-class', 'archivecompressor.ui.DesktopMain'
         '--add-launcher', "archive-compress=$launchOptions"
-        '--add-modules', 'java.desktop,java.sql,java.prefs,jdk.localedata'
+        '--add-modules', 'java.desktop,java.sql,java.prefs,jdk.localedata,jdk.management'
         '--java-options', '-Xmx2560m'
         '--java-options', '--enable-native-access=ALL-UNNAMED'
         '--java-options', '-Darchivecompress.tools=$APPDIR/tools'
