@@ -17,7 +17,6 @@ import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 
 public final class CopyJob {
     private static final int PAGE_SIZE = 64;
-    private static final int DISK_COPY_LIMIT = 2;
     private final ProgressStager stager;
     private final Space space;
     private final Consumer<JobEvent> events;
@@ -140,7 +139,7 @@ public final class CopyJob {
             var ready = JobJournal.read(workspace);
             events.accept(new JobEvent.Started(ready.jobId(), ready.queued()));
             String pending = new ZipPass(new ZipJournal(connection), journal, roots, stage, events, stored.jobId())
-                    .run(stored.tools().get(NativeTools.Tool.SEVEN_ZIP.key), cancellation);
+                    .run(stored.tools().get(NativeTools.Tool.SEVEN_ZIP.key), jobs, cancellation);
             if (pending == null) {
                 pending = drain(journal, roots, stage, jobs, cancellation, stored.jobId(),
                         LosslessImage.configured(stored.tools()), stored.compression().jpegQuality().isPresent());
@@ -187,7 +186,7 @@ public final class CopyJob {
     private String drain(JournalTasks journal, ArchivePaths roots, Path stage, Parallelism jobs, Cancellation cancellation,
                          String jobId, LosslessImage images, boolean jpegQualityRequested)
             throws IOException, SQLException {
-        int limit = workerLimit(jobs);
+        int limit = jobs.workers(4L * 1024 * 1024);
         int active = 0;
         long reserved = 0;
         boolean pausing = false;
@@ -269,11 +268,6 @@ public final class CopyJob {
         events.accept(new JobEvent.Pausing(jobId));
     }
 
-    private static int workerLimit(Parallelism requested) {
-        int cpu = Math.max(1, Runtime.getRuntime().availableProcessors() - 1);
-        long memory = Math.max(1, Runtime.getRuntime().maxMemory() / (4L * 1024 * 1024));
-        return (int) Math.min(Math.min(cpu, memory), Math.min(DISK_COPY_LIMIT, requested.limit().orElse(cpu)));
-    }
 
     private static void resetStaging(JournalTasks journal, Path stage) throws IOException, SQLException {
         for (var batch = journal.page("staging", 0, PAGE_SIZE); !batch.isEmpty(); batch = journal.page("staging", 0, PAGE_SIZE)) {

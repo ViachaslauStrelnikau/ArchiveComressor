@@ -5,9 +5,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
 
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
@@ -29,7 +29,7 @@ final class ZipPass {
         this.jobId = jobId;
     }
 
-    String run(String pinnedVersion, CopyJob.Cancellation cancellation) throws IOException, SQLException {
+    String run(String pinnedVersion, Parallelism jobs, CopyJob.Cancellation cancellation) throws IOException, SQLException {
         recover("archived");
         recover("publishing");
         recover("staging");
@@ -41,78 +41,105 @@ final class ZipPass {
         boolean available = pinnedVersion != null && !pinnedVersion.equals(NativeTools.UNAVAILABLE)
                 && pinnedVersion.equals(NativeTools.probe(directory, NativeTools.Tool.SEVEN_ZIP));
         Path sevenZip = directory.resolve(NativeTools.Tool.SEVEN_ZIP.executable);
-        try (var worker = Executors.newSingleThreadExecutor()) {
-            while (pending.isPresent()) {
-                if (cancellation.stopped()) {
-                    return "stopped";
-                }
-                if (tasks.pauseRequested()) {
-                    tasks.state("pausing");
-                    events.accept(new JobEvent.Pausing(jobId));
-                    return "paused";
-                }
-                ZipJournal.Group group = pending.orElseThrow();
-                if (!available) {
-                    fallback(group, "zip_tool_unavailable");
-                } else if (group.bytes() > Files.getFileStore(stage).getUsableSpace() / 2) {
-                    fallback(group, "zip_insufficient_temporary_space");
-                } else {
-                    journal.state(group, "staging");
-                    var members = journal.members(group);
-                    Path candidate = partial(group);
-                    Files.deleteIfExists(candidate);
-                    events.accept(new JobEvent.Progress(jobId, -group.id(), group.output(), "checking_zip_sources", 0));
-                    var future = worker.submit(() -> ZipArchive.prepare(sevenZip, roots, stage, candidate, group, members,
-                            phase -> events.accept(new JobEvent.Progress(jobId, -group.id(), group.output(), phase, 0))));
-                    try {
-                        ZipArchive.Prepared result;
-                        while (true) {
-                            if (cancellation.stopped()) {
-                                future.cancel(true);
-                                return "stopped";
-                            }
-                            try {
-                                result = future.get(100, TimeUnit.MILLISECONDS);
+        int limit = jobs.workers(32L * 1024 * 1024);
+        try (var pool = Executors.newFixedThreadPool(limit)) {
+            var results = new ExecutorCompletionService<Staged>(pool);
+            int active = 0;
+            long reserved = 0;
+            boolean pausing = false;
+            try {
+                while (!cancellation.stopped()) {
+                    if (!pausing && tasks.pauseRequested()) {
+                        pausing = true;
+                        tasks.state("pausing");
+                        events.accept(new JobEvent.Pausing(jobId));
+                    }
+                    while (!pausing && pending.isPresent() && active < limit
+                            && !cancellation.stopped() && !tasks.pauseRequested()) {
+                        var group = pending.orElseThrow();
+                        long free = Files.getFileStore(stage).getUsableSpace();
+                        if (!available) {
+                            fallback(group, "zip_tool_unavailable");
+                        } else if (group.bytes() > Math.max(0, free - reserved) / 2) {
+                            if (active > 0) {
                                 break;
-                            } catch (TimeoutException ignored) {
-                                // Keep waiting while an active archive drains.
                             }
-                        }
-                        Path target = VerifiedCopy.destination(roots.output(), group.output(), false);
-                        if (!cancellation.stopped()) {
-                            journal.beforePublication(group, result.candidate(), result.sourceHashes());
-                            VerifiedCopy.publish(candidate, target);
-                            journal.finish(group, "archived", "archived", null);
-                            events.accept(new JobEvent.Finished(jobId, -group.id(), group.output(), "archived", null));
+                            fallback(group, "zip_insufficient_temporary_space");
                         } else {
-                            return "stopped";
+                            journal.state(group, "staging");
+                            var members = journal.members(group);
+                            Files.deleteIfExists(partial(group));
+                            progress(group, "checking_zip_sources");
+                            results.submit(() -> prepare(sevenZip, group, members));
+                            active++;
+                            reserved += 2 * group.bytes();
                         }
-                    } catch (InterruptedException ex) {
-                        future.cancel(true);
-                        cancellation.stop();
-                        Thread.currentThread().interrupt();
-                        return "stopped";
-                    } catch (ExecutionException ex) {
-                        if (!(ex.getCause() instanceof IOException)) {
-                            throw new IOException("Сбой упаковки ZIP.", ex.getCause());
+                        pending = journal.first("queued", 0);
+                    }
+                    if (active == 0) {
+                        if (pausing || pending.isEmpty()) {
+                            return pausing ? "paused" : null;
                         }
-                        fallbackActive(group, reason((IOException) ex.getCause()));
-                    } catch (IOException ex) {
-                        fallbackActive(group, reason(ex));
-                    } finally {
-                        if (!cancellation.stopped()) {
-                            Files.deleteIfExists(candidate);
-                        }
+                        continue;
+                    }
+                    var completed = results.poll(100, TimeUnit.MILLISECONDS);
+                    if (completed != null && !cancellation.stopped()) {
+                        var result = completed.get();
+                        active--;
+                        reserved -= 2 * result.group().bytes();
+                        publish(result);
                     }
                 }
-                pending = journal.first("queued", 0);
+                return "stopped";
+            } catch (InterruptedException ex) {
+                cancellation.stop();
+                Thread.currentThread().interrupt();
+                return "stopped";
+            } catch (ExecutionException ex) {
+                throw new IOException("Сбой упаковки ZIP.", ex.getCause());
+            } finally {
+                pool.shutdownNow();
             }
         } finally {
             if (cancellation.stopped()) {
                 recover("staging");
             }
         }
-        return null;
+    }
+
+    private record Staged(ZipJournal.Group group, ZipArchive.Prepared prepared, IOException error) {}
+
+    private Staged prepare(Path sevenZip, ZipJournal.Group group, java.util.List<ZipJournal.Member> members) {
+        try {
+            return new Staged(group, ZipArchive.prepare(sevenZip, roots, stage, partial(group), group, members,
+                    phase -> progress(group, phase)), null);
+        } catch (IOException ex) {
+            return new Staged(group, null, ex);
+        }
+    }
+
+    private void publish(Staged staged) throws SQLException, IOException {
+        var group = staged.group();
+        Path candidate = partial(group);
+        try {
+            if (staged.error() != null) {
+                throw staged.error();
+            }
+            Path target = VerifiedCopy.destination(roots.output(), group.output(), false);
+            var result = staged.prepared();
+            journal.beforePublication(group, result.candidate(), result.sourceHashes());
+            VerifiedCopy.publish(candidate, target);
+            journal.finish(group, "archived", "archived", null);
+            events.accept(new JobEvent.Finished(jobId, -group.id(), group.output(), "archived", null));
+        } catch (IOException ex) {
+            fallbackActive(group, reason(ex));
+        } finally {
+            Files.deleteIfExists(candidate);
+        }
+    }
+
+    private void progress(ZipJournal.Group group, String phase) {
+        events.accept(new JobEvent.Progress(jobId, -group.id(), group.output(), phase, 0));
     }
 
     private void recover(String state) throws IOException, SQLException {

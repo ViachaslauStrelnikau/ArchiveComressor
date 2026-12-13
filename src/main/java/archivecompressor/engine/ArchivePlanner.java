@@ -79,9 +79,9 @@ public final class ArchivePlanner {
                 issues.add(new Issue(relative, Reason.UNREADABLE));
             }
         }
-        int auto = Math.max(1, Runtime.getRuntime().availableProcessors() - 1);
+        int workers = jobs.workers(4L * 1024 * 1024);
         long peak = files.stream().map(FileTask::size).sorted(Comparator.reverseOrder())
-                .limit(jobs.limit().orElse(auto)).reduce(0L, Math::addExact);
+                .limit(workers).reduce(0L, Math::addExact);
         return new ArchivePlan(paths, directories, files, issues, bytes, Files.getFileStore(volumePath).getUsableSpace(), peak);
     }
 

@@ -10,4 +10,13 @@ public record Parallelism(OptionalInt limit) {
             throw new IllegalArgumentException("The job limit must be positive");
         }
     }
+
+    int workers(long memoryPerWorker) {
+        return workers(Runtime.getRuntime().availableProcessors(), Runtime.getRuntime().maxMemory(), memoryPerWorker);
+    }
+
+    int workers(int processors, long heap, long memoryPerWorker) {
+        int cpu = Math.min(processors, limit.orElse(processors));
+        return (int) Math.min(cpu, Math.max(1, heap / memoryPerWorker));
+    }
 }
