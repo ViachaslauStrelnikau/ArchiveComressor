@@ -1,6 +1,7 @@
 package archivecompressor.engine;
 
 import org.sqlite.SQLiteConfig;
+import org.sqlite.SQLiteOpenMode;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -86,7 +87,16 @@ public final class JobJournal {
         var settings = new SQLiteConfig();
         settings.setReadOnly(readOnly);
         settings.setBusyTimeout(BUSY_TIMEOUT_MS);
-        return DriverManager.getConnection("jdbc:sqlite:" + path, settings.toProperties());
+        Path absolute = path.toAbsolutePath().normalize();
+        String uri = absolute.toUri().toASCIIString();
+        if (System.getProperty("os.name").startsWith("Windows") && uri.startsWith("file:///")
+                && absolute.toString().length() >= 240) {
+            // SQLite also opens auxiliary files. Encode the extended Windows path as a file URI.
+            settings.setOpenMode(SQLiteOpenMode.OPEN_URI);
+            String drivePath = uri.substring("file:///".length()).replace("/", "%5C");
+            return DriverManager.getConnection("jdbc:sqlite:file:%5C%5C%3F%5C" + drivePath, settings.toProperties());
+        }
+        return DriverManager.getConnection("jdbc:sqlite:" + absolute, settings.toProperties());
     }
 
     static Connection openForExecution(JobWorkspace workspace) throws IOException, SQLException {

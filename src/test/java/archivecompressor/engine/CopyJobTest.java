@@ -57,6 +57,17 @@ class CopyJobTest {
     }
 
     @Test
+    void createsAndReopensTheJournalInADeepDestination() throws Exception {
+        Path parent = Files.createDirectories(temporary.resolve("папка % # " + "а".repeat(132)).resolve("б".repeat(113)));
+        Path destination = parent.resolve("Результат");
+        var result = engine.start(input, destination, CompressionSettings.DEFAULT, Parallelism.AUTO, "test");
+
+        assertEquals("completed", result.state());
+        assertEquals(result.jobId(), JobJournal.status(destination).jobId());
+        assertEquals(VerifiedCopy.hash(input.resolve("файл.txt")), VerifiedCopy.hash(destination.resolve("файл.txt")));
+    }
+
+    @Test
     void reportsCopyAndVerificationStagesAndCountsResultBytes() throws Exception {
         Files.delete(input.resolve("файл.txt"));
         Path payload = Files.writeString(input.resolve("проверка.bin"), "payload");
