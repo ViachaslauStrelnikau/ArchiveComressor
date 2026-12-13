@@ -42,4 +42,11 @@ class DesktopSettingsTest {
         assertEquals(100, DesktopSettings.progress(Long.MAX_VALUE, Long.MAX_VALUE));
         assertEquals(0, DesktopSettings.progress(1, 0));
     }
+
+    @Test
+    void estimatesTimeOnlyAfterTheRateCanBeMeasured() {
+        assertTrue(DesktopSettings.estimateSeconds(40_000, 20_000, 1_000_000_000).isEmpty());
+        assertTrue(DesktopSettings.estimateSeconds(40_000, 0, 3_000_000_000L).isEmpty());
+        assertEquals(6, DesktopSettings.estimateSeconds(40_000, 20_000, 3_000_000_000L).orElseThrow());
+    }
 }

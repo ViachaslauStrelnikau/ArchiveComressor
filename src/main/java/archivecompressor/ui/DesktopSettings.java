@@ -7,6 +7,7 @@ import archivecompressor.engine.Parallelism;
 
 import java.nio.file.Path;
 import java.util.OptionalInt;
+import java.util.OptionalLong;
 
 record DesktopSettings(String input, String output, CompressionSettings compression, Parallelism jobs) {
     static final DesktopSettings DEFAULT = new DesktopSettings("", "", CompressionSettings.DEFAULT, Parallelism.AUTO);
@@ -52,5 +53,13 @@ record DesktopSettings(String input, String output, CompressionSettings compress
             return 0;
         }
         return (int) Math.min(100, Math.max(0, done * 100.0 / total));
+    }
+
+    static OptionalLong estimateSeconds(long remainingBytes, long sampledBytes, long elapsedNanos) {
+        if (sampledBytes <= 0 || elapsedNanos < 3_000_000_000L || remainingBytes <= 0) {
+            return OptionalLong.empty();
+        }
+        double seconds = remainingBytes / (double) sampledBytes * (elapsedNanos / 1_000_000_000.0);
+        return seconds >= Long.MAX_VALUE / 1_000_000_000L ? OptionalLong.empty() : OptionalLong.of((long) Math.ceil(seconds));
     }
 }

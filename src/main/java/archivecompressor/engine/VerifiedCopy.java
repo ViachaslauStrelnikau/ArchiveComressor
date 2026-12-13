@@ -12,6 +12,8 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import java.util.Objects;
+import java.util.function.BiConsumer;
+import java.util.function.LongConsumer;
 
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 import static java.nio.file.StandardOpenOption.CREATE_NEW;
@@ -69,9 +71,13 @@ final class VerifiedCopy {
     }
 
     static String stage(Path input, ArchivePlan.FileTask file, Path temporary) throws IOException {
+        return stage(input, file, temporary, (stage, bytes) -> {});
+    }
+
+    static String stage(Path input, ArchivePlan.FileTask file, Path temporary, BiConsumer<String, Long> progress) throws IOException {
         Path original = destination(input, file.relativePath(), false);
         BasicFileAttributes initial = validateSource(original, file);
-        String before = hash(original);
+        String before = hash(original, stage(progress, "checking_source"));
         boolean created = false;
         try {
             try (var source = FileChannel.open(original, READ, NOFOLLOW_LINKS);
@@ -79,6 +85,7 @@ final class VerifiedCopy {
                 created = true;
                 var buffer = ByteBuffer.allocate(128 * 1024);
                 long bytes = 0;
+                var copied = stage(progress, "copying");
                 while (source.read(buffer) >= 0) {
                     if (Thread.currentThread().isInterrupted()) {
                         throw new java.io.InterruptedIOException("Copy interrupted");
@@ -92,15 +99,16 @@ final class VerifiedCopy {
                         output.write(buffer);
                     }
                     buffer.clear();
+                    copied.accept(bytes);
                 }
                 if (bytes != file.size()) {
                     throw new CopyFailure("source_changed", original);
                 }
                 output.force(true);
             }
-            var candidate = CandidateFile.inspect(temporary);
+            var candidate = CandidateFile.inspect(temporary, stage(progress, "checking_result"));
             validateSource(original, file);
-            String after = hash(original);
+            String after = hash(original, stage(progress, "rechecking_source"));
             BasicFileAttributes finalState = validateSource(original, file);
             if (!Objects.equals(initial.fileKey(), finalState.fileKey()) || !before.equals(after)) {
                 throw new CopyFailure("source_changed", original);
@@ -124,6 +132,11 @@ final class VerifiedCopy {
             }
             throw ex;
         }
+    }
+
+    private static LongConsumer stage(BiConsumer<String, Long> progress, String label) {
+        progress.accept(label, 0L);
+        return bytes -> progress.accept(label, bytes);
     }
 
     private static BasicFileAttributes validateSource(Path original, ArchivePlan.FileTask expected) throws IOException {
@@ -179,6 +192,10 @@ final class VerifiedCopy {
     }
 
     static String hash(Path path) throws IOException {
+        return hash(path, ignored -> {});
+    }
+
+    static String hash(Path path, LongConsumer progress) throws IOException {
         final MessageDigest digest;
         try {
             digest = MessageDigest.getInstance("SHA-256");
@@ -187,13 +204,16 @@ final class VerifiedCopy {
         }
         try (var file = Files.newByteChannel(path, READ, NOFOLLOW_LINKS)) {
             var buffer = ByteBuffer.allocate(128 * 1024);
+            long bytes = 0;
             while (file.read(buffer) >= 0) {
                 if (Thread.currentThread().isInterrupted()) {
                     throw new java.io.InterruptedIOException("Hash interrupted");
                 }
                 buffer.flip();
+                bytes += buffer.remaining();
                 digest.update(buffer);
                 buffer.clear();
+                progress.accept(bytes);
             }
         }
         return HexFormat.of().formatHex(digest.digest());

@@ -28,7 +28,7 @@ public final class JobJournal {
                            String state, long sourceBytes, int files, int issues, int copied, int errors,
                            long processedBytes, String engineVersion, Instant createdAt, String runToken,
                            int queued, int active, Optional<Path> report, Map<String, String> tools, int archived,
-                           int optimized, long resultBytes) {}
+                           int optimized, long resultBytes, boolean pauseRequested) {}
 
     public static Snapshot status(Path output) throws IOException, SQLException {
         return read(JobWorkspace.forDestination(output));
@@ -153,6 +153,7 @@ public final class JobJournal {
             int schema = schemaVersion(connection);
             Map<String, String> tools = schema >= 4 ? readTools(connection) : Map.of();
             String tokenColumn = schema >= 3 ? "run_token" : "NULL AS run_token";
+            String pauseRequested = schema >= 3 ? "COALESCE(pause_token = run_token, 0)" : "0";
             String zipQueued = schema >= 5 ? "(SELECT COUNT(*) FROM zip_group WHERE state = 'queued')" : "0";
             String zipActivity = schema >= 5 ? "(SELECT COUNT(*) FROM zip_group WHERE state IN ('staging', 'publishing'))" : "0";
             String zipBytes = schema >= 5 ? "(SELECT COALESCE(SUM(result_bytes), 0) FROM zip_group WHERE state = 'archived')" : "0";
@@ -160,7 +161,7 @@ public final class JobJournal {
             try (var statement = connection.createStatement();
                  var result = statement.executeQuery("""
                      SELECT job_id, input_path, output_path, jpeg_quality, video_quality, job_limit, state,
-                            source_bytes, engine_version, created_at, %s,
+                            source_bytes, engine_version, created_at, %s, %s AS pause_requested,
                             (SELECT COUNT(*) FROM task) AS files,
                             (SELECT COUNT(*) FROM issue) AS issues,
                             (SELECT COUNT(*) FROM task WHERE state = 'copied') AS copied,
@@ -173,7 +174,7 @@ public final class JobJournal {
                              WHERE state IN ('copied', 'archived', 'optimized')) AS processed_bytes,
                             (SELECT COALESCE(SUM(%s), 0) FROM task WHERE state IN ('copied', 'optimized')) + %s AS result_bytes
                      FROM job WHERE singleton = 1
-                     """.formatted(tokenColumn, zipQueued, zipActivity, fileBytes, zipBytes))) {
+                     """.formatted(tokenColumn, pauseRequested, zipQueued, zipActivity, fileBytes, zipBytes))) {
                 if (!result.next()) {
                     throw new IOException("В журнале отсутствует сохранённое задание.");
                 }
@@ -190,7 +191,8 @@ public final class JobJournal {
                         result.getString("engine_version"), Instant.parse(result.getString("created_at")),
                         result.getString("run_token"), result.getInt("queued"), result.getInt("active"),
                         Files.isRegularFile(workspace.report(), NOFOLLOW_LINKS) ? Optional.of(workspace.report()) : Optional.empty(),
-                        tools, result.getInt("archived"), result.getInt("optimized"), result.getLong("result_bytes"));
+                        tools, result.getInt("archived"), result.getInt("optimized"), result.getLong("result_bytes"),
+                        result.getBoolean("pause_requested"));
             }
         }
     }

@@ -61,8 +61,9 @@ final class ZipPass {
                     var members = journal.members(group);
                     Path candidate = partial(group);
                     Files.deleteIfExists(candidate);
-                    events.accept(new JobEvent.Progress(jobId, -group.id(), group.output(), "packing_zip", 0));
-                    var future = worker.submit(() -> ZipArchive.prepare(sevenZip, roots, stage, candidate, group, members));
+                    events.accept(new JobEvent.Progress(jobId, -group.id(), group.output(), "checking_zip_sources", 0));
+                    var future = worker.submit(() -> ZipArchive.prepare(sevenZip, roots, stage, candidate, group, members,
+                            phase -> events.accept(new JobEvent.Progress(jobId, -group.id(), group.output(), phase, 0))));
                     try {
                         ZipArchive.Prepared result;
                         while (true) {

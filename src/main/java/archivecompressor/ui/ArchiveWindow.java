@@ -16,6 +16,8 @@ import javax.swing.table.DefaultTableModel;
 import java.awt.*;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.LocalTime;
@@ -80,6 +82,8 @@ final class ArchiveWindow extends JFrame {
     private CopyJob.Cancellation cancellation;
     private Path runOutput;
     private long started;
+    private long stoppedAt;
+    private long initialBytes;
     private long generation;
     private long nextPoll;
     private boolean reading;
@@ -158,8 +162,11 @@ final class ArchiveWindow extends JFrame {
         tasks.setFillsViewportHeight(true);
         tasks.setRowHeight(23);
         tasks.getColumnModel().getColumn(0).setPreferredWidth(340);
+        tasks.getColumnModel().getColumn(2).setPreferredWidth(155);
+        tasks.getColumnModel().getColumn(2).setCellRenderer(new TaskProgress());
         tasks.getColumnModel().getColumn(3).setPreferredWidth(60);
         history.setEditable(false);
+        history.setFont(UIManager.getFont("Label.font").deriveFont(12f));
         history.setLineWrap(true);
         history.setWrapStyleWord(true);
         var split = new JSplitPane(JSplitPane.VERTICAL_SPLIT, section("Активные задания", tasks), section("Журнал событий", history));
@@ -256,6 +263,7 @@ final class ArchiveWindow extends JFrame {
             generation++;
             saved = null;
             started = 0;
+            stoppedAt = 0;
             nextPoll = System.nanoTime() + 400_000_000;
         }
         if (saved == null) {
@@ -288,11 +296,27 @@ final class ArchiveWindow extends JFrame {
             phase = Phase.ANALYZING;
             status.setText("Анализ архива");
             overall.setIndeterminate(true);
+            overall.setString("Сканирование");
             refreshControls();
-            background(() -> new ArchivePlanner().analyze(source, destination, chosen.jobs(), scanner::set), result -> {
+            background(() -> {
+                var result = new ArchivePlanner().analyze(source, destination, chosen.jobs(), scanner::set);
+                Path target = result.paths().output();
+                if (JobControl.find(target).isPresent()) {
+                    throw new IOException("Для этого назначения уже сохранено задание.");
+                }
+                if (Files.isDirectory(target)) {
+                    try (var contents = Files.newDirectoryStream(target)) {
+                        if (contents.iterator().hasNext()) {
+                            throw new IOException("Для нового задания выберите пустую папку назначения.");
+                        }
+                    }
+                }
+                return result;
+            }, result -> {
                 phase = Phase.IDLE;
                 scanner.set(null);
                 overall.setIndeterminate(false);
+                overall.setString(null);
                 plan = new DesktopSettings.Prepared(chosen, result);
                 boolean fits = result.requiredBytes() <= result.usableBytes();
                 status.setText(fits ? "План готов" : "Недостаточно места для плана");
@@ -319,6 +343,8 @@ final class ArchiveWindow extends JFrame {
             remember(chosen);
             generation++;
             started = System.nanoTime();
+            stoppedAt = 0;
+            initialBytes = continuing && saved != null ? saved.snapshot().processedBytes() : 0;
             phase = Phase.RUNNING;
             engineStarted = false;
             runOutput = destination;
@@ -377,6 +403,7 @@ final class ArchiveWindow extends JFrame {
     private void finished(JobJournal.Snapshot result) {
         flushEvents();
         generation++;
+        stoppedAt = System.nanoTime();
         phase = Phase.IDLE;
         cancellation = null;
         runOutput = null;
@@ -398,6 +425,7 @@ final class ArchiveWindow extends JFrame {
         active.clear();
         events.clear();
         overall.setIndeterminate(false);
+        overall.setString(null);
         scanner.set(null);
         status.setText("Операция завершилась с ошибкой");
         if (closing) {
@@ -466,6 +494,8 @@ final class ArchiveWindow extends JFrame {
                     active.remove(completed.taskId());
                     if (completed.outcome().equals("failed")) {
                         log("Ошибка · " + completed.relativePath() + " · " + completed.errorCode());
+                    } else if (completed.outcome().equals("fallback")) {
+                        log("Копирование документов · " + completed.relativePath() + " · " + completed.errorCode());
                     }
                 }
                 case JobEvent.Pausing waiting -> log("Ожидание завершения активных заданий");
@@ -474,7 +504,7 @@ final class ArchiveWindow extends JFrame {
         rows.setRowCount(0);
         for (var entry : active.values()) {
             var event = entry.event();
-            rows.addRow(new Object[]{event.relativePath(), stage(event.stage()), event.percent() > 0 ? event.percent() + "%" : "В работе",
+            rows.addRow(new Object[]{event.relativePath(), stage(event.stage()), event,
                     elapsed(System.nanoTime() - entry.started())});
         }
     }
@@ -482,10 +512,35 @@ final class ArchiveWindow extends JFrame {
     private static String stage(String stage) {
         return switch (stage) {
             case "checking_source" -> "Чтение и проверка";
+            case "copying" -> "Копирование";
+            case "checking_result" -> "Проверка копии";
+            case "rechecking_source" -> "Проверка исходника";
+            case "checking_zip_sources" -> "Чтение документов";
             case "packing_zip" -> "Создание ZIP";
+            case "checking_zip" -> "Проверка ZIP";
+            case "optimizing_image" -> "Оптимизация";
             case "verified" -> "Публикация";
             default -> stage;
         };
+    }
+
+    private static final class TaskProgress extends JProgressBar implements javax.swing.table.TableCellRenderer {
+        private TaskProgress() {
+            setStringPainted(true);
+        }
+
+        @Override
+        public Component getTableCellRendererComponent(JTable table, Object value, boolean selected, boolean focused,
+                                                       int row, int column) {
+            var progress = (JobEvent.Progress) value;
+            boolean unknown = progress.bytes() < 0 && progress.percent() == 0;
+            setIndeterminate(unknown);
+            setValue(progress.percent());
+            setString(unknown ? "В работе" : progress.bytes() < 0 ? progress.percent() + "%"
+                    : ArchiveWindow.size(progress.bytes()) + " / " + ArchiveWindow.size(progress.totalBytes()));
+            setToolTipText(unknown ? "Длительная операция" : progress.percent() + "%");
+            return this;
+        }
     }
 
     private void display(JobJournal.Snapshot snapshot) {
@@ -498,7 +553,8 @@ final class ArchiveWindow extends JFrame {
                 case "paused" -> "Пауза подтверждена";
                 case "stopped" -> "Остановлено";
                 case "running", "pausing" -> saved.writerActive()
-                        ? pausePending || snapshot.state().equals("pausing") ? "Ожидание паузы" : "Обработка архива"
+                        ? pausePending || snapshot.pauseRequested() || snapshot.state().equals("pausing")
+                            ? "Ожидание паузы" : "Обработка архива"
                         : "Прерванное задание";
                 default -> "Сохранённое задание";
             };
@@ -509,6 +565,7 @@ final class ArchiveWindow extends JFrame {
             percent = 100;
         }
         overall.setIndeterminate(false);
+        overall.setString(null);
         overall.setValue(percent);
         int done = snapshot.copied() + snapshot.archived() + snapshot.optimized();
         if (snapshot.state().startsWith("completed")) {
@@ -516,9 +573,20 @@ final class ArchiveWindow extends JFrame {
                     done, snapshot.files(), snapshot.errors() + snapshot.issues(), size(snapshot.processedBytes()),
                     size(snapshot.resultBytes()), size(snapshot.processedBytes() - snapshot.resultBytes())));
         } else {
-            String duration = started == 0 ? "" : " · " + elapsed(System.nanoTime() - started);
+            long runtime = started == 0 ? 0 : (stoppedAt == 0 ? System.nanoTime() : stoppedAt) - started;
+            String duration = started == 0 ? "" : " · " + elapsed(runtime);
+            if (phase == Phase.RUNNING && !snapshot.pauseRequested()) {
+                var estimate = snapshot.archived() == 0 && snapshot.optimized() == 0 && snapshot.copied() >= 2
+                        ? DesktopSettings.estimateSeconds(snapshot.sourceBytes() - snapshot.processedBytes(),
+                                snapshot.processedBytes() - initialBytes, runtime)
+                        : java.util.OptionalLong.empty();
+                duration += estimate.isPresent() ? " · Осталось ≈ " + elapsed(estimate.getAsLong() * 1_000_000_000L)
+                        : " · Время рассчитывается";
+            }
+            int activeJobs = saved.writerActive() ? snapshot.active() : 0;
+            int queuedJobs = snapshot.queued() + snapshot.active() - activeJobs;
             counts.setText(String.format("Файлов %d из %d · Активных %d · В очереди %d · Исключений %d%s",
-                    done, snapshot.files(), snapshot.active(), snapshot.queued(), snapshot.errors() + snapshot.issues(), duration));
+                    done, snapshot.files(), activeJobs, queuedJobs, snapshot.errors() + snapshot.issues(), duration));
         }
     }
 
@@ -537,7 +605,8 @@ final class ArchiveWindow extends JFrame {
                 ? "Профили с потерями ждут приёмки. Сейчас JPEG оптимизируется без потерь, видео копируется." : " ");
         analyze.setEnabled(editable && saved == null && !input.getText().isBlank() && !output.getText().isBlank());
         start.setEnabled(editable && saved == null && plan != null && plan.archive().requiredBytes() <= plan.archive().usableBytes());
-        pause.setEnabled(!pausePending && (external || phase == Phase.RUNNING && engineStarted));
+        boolean waitingForPause = pausePending || saved != null && saved.writerActive() && saved.snapshot().pauseRequested();
+        pause.setEnabled(!waitingForPause && (external || phase == Phase.RUNNING && engineStarted));
         stop.setEnabled(phase == Phase.RUNNING || phase == Phase.PAUSING);
         resume.setEnabled(editable && saved != null && !saved.snapshot().state().startsWith("completed"));
         report.setEnabled(saved != null && saved.snapshot().report().isPresent());
@@ -649,6 +718,9 @@ final class ArchiveWindow extends JFrame {
                 EventQueue.invokeLater(() -> { if (isDisplayable()) success.accept(result); });
             } catch (Exception ex) {
                 EventQueue.invokeLater(() -> { if (isDisplayable()) failure.accept(ex); });
+            } catch (LinkageError ex) {
+                var error = new IllegalStateException("Не удалось загрузить компоненты приложения. Перезапустите программу.", ex);
+                EventQueue.invokeLater(() -> { if (isDisplayable()) failure.accept(error); });
             }
         });
     }

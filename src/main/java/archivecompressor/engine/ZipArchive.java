@@ -11,6 +11,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
@@ -23,7 +24,7 @@ final class ZipArchive {
     record Original(long bytes, String hash) {}
 
     static Prepared prepare(Path sevenZip, ArchivePaths roots, Path stage, Path archive, ZipJournal.Group group,
-                            List<ZipJournal.Member> members) throws IOException {
+                            List<ZipJournal.Member> members, Consumer<String> progress) throws IOException {
         var sourceHashes = new LinkedHashMap<Long, String>();
         var originals = new LinkedHashMap<String, Original>();
         var list = new ArrayList<String>();
@@ -47,12 +48,14 @@ final class ZipArchive {
         Path listing = Files.createTempFile(stage, "zip-input-", ".txt");
         try {
             Files.write(listing, list, StandardCharsets.UTF_8);
+            progress.accept("packing_zip");
             requireSuccess(ToolProcess.run(sevenZip, List.of("a", "-tzip", "-mm=Deflate", "-mx=9",
                     "-mcu=on", "-mmt=1", "-spd", "-scsUTF-8", archive.toString(), "@" + listing),
                     workingDirectory, Duration.ofHours(2)), archive);
             if (Files.size(archive) >= group.bytes()) {
                 throw new VerifiedCopy.CopyFailure("zip_no_savings", archive);
             }
+            progress.accept("checking_zip");
             requireSuccess(ToolProcess.run(sevenZip, List.of("t", "-tzip", archive.toString()),
                     stage, Duration.ofHours(2)), archive);
             verifyMembers(archive, stage, originals);

@@ -58,6 +58,7 @@ class CopyControlTest {
                         Thread.sleep(25);
                     }
                 });
+                assertTrue(JobJournal.status(output).pauseRequested());
                 release.countDown();
                 assertEquals("paused", pause.get(10, TimeUnit.SECONDS).state());
                 assertEquals("paused", running.get(10, TimeUnit.SECONDS).state());

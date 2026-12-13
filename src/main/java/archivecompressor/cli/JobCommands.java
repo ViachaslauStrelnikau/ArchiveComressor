@@ -160,7 +160,7 @@ final class JobCommands {
         }
 
         @Override
-        public void accept(JobEvent event) {
+        public synchronized void accept(JobEvent event) {
             if (request.format() == Cli.Format.JSON) {
                 return;
             }
@@ -205,6 +205,10 @@ final class JobCommands {
                     data.put("relativePath", progress.relativePath().toString());
                     data.put("stage", progress.stage());
                     data.put("percent", progress.percent());
+                    if (progress.bytes() >= 0) {
+                        data.put("bytes", progress.bytes());
+                        data.put("totalBytes", progress.totalBytes());
+                    }
                 }
                 case JobEvent.Finished finished -> {
                     data.put("event", "task_finished");

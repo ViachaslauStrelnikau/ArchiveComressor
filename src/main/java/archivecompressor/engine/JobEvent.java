@@ -9,7 +9,12 @@ public sealed interface JobEvent {
 
     record Started(String jobId, int queued) implements JobEvent {}
 
-    record Progress(String jobId, long taskId, Path relativePath, String stage, int percent) implements JobEvent {}
+    record Progress(String jobId, long taskId, Path relativePath, String stage, int percent, long bytes, long totalBytes)
+            implements JobEvent {
+        Progress(String jobId, long taskId, Path relativePath, String stage, int percent) {
+            this(jobId, taskId, relativePath, stage, percent, -1, -1);
+        }
+    }
 
     record Finished(String jobId, long taskId, Path relativePath, String outcome, String errorCode) implements JobEvent {}
 

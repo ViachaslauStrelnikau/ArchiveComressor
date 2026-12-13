@@ -57,6 +57,21 @@ class CopyJobTest {
     }
 
     @Test
+    void reportsCopyAndVerificationStagesAndCountsResultBytes() throws Exception {
+        Files.delete(input.resolve("файл.txt"));
+        Path payload = Files.writeString(input.resolve("проверка.bin"), "payload");
+        var events = new java.util.concurrent.CopyOnWriteArrayList<JobEvent>();
+
+        var result = new CopyJob(events::add).start(input, output, CompressionSettings.DEFAULT, Parallelism.AUTO, "test");
+
+        assertEquals(Files.size(payload), result.resultBytes());
+        var stages = events.stream().filter(event -> event instanceof JobEvent.Progress)
+                .map(event -> (JobEvent.Progress) event).filter(progress -> progress.totalBytes() == result.sourceBytes())
+                .map(JobEvent.Progress::stage).distinct().toList();
+        assertEquals(java.util.List.of("checking_source", "copying", "checking_result", "rechecking_source"), stages);
+    }
+
+    @Test
     void resumesIfProcessStoppedBeforePublication() throws Exception {
         var workspace = preparePublication();
         Path pending = Files.createDirectory(workspace.serviceDirectory().resolve("pending")).resolve("1.part");

@@ -11,19 +11,25 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
+import java.util.function.BiConsumer;
 
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 
 public final class CopyJob {
     private static final int PAGE_SIZE = 64;
     private static final int DISK_COPY_LIMIT = 2;
-    private final Stager stager;
+    private final ProgressStager stager;
     private final Space space;
     private final Consumer<JobEvent> events;
 
     @FunctionalInterface
     interface Stager {
         String stage(Path input, ArchivePlan.FileTask file, Path temporary) throws IOException;
+    }
+
+    @FunctionalInterface
+    private interface ProgressStager {
+        String stage(Path input, ArchivePlan.FileTask file, Path temporary, BiConsumer<String, Long> progress) throws IOException;
     }
 
     @FunctionalInterface
@@ -52,10 +58,10 @@ public final class CopyJob {
     }
 
     CopyJob(Stager stager, Space space) {
-        this(stager, space, event -> {});
+        this((input, file, temporary, progress) -> stager.stage(input, file, temporary), space, event -> {});
     }
 
-    private CopyJob(Stager stager, Space space, Consumer<JobEvent> events) {
+    private CopyJob(ProgressStager stager, Space space, Consumer<JobEvent> events) {
         this.stager = stager;
         this.space = space;
         this.events = events;
@@ -209,7 +215,7 @@ public final class CopyJob {
                     events.accept(new JobEvent.Progress(jobId, task.ordinal(), task.file().relativePath(), "checking_source", 0));
                     boolean optimize = images.available(task.file().category()) && task.file().size() <= available / 3;
                     long stagedBytes = optimize ? task.file().size() * 3 : task.file().size();
-                    results.submit(() -> prepare(roots, stage, claimed, images, optimize, jpegQualityRequested, stagedBytes));
+                    results.submit(() -> prepare(roots, stage, claimed, images, optimize, jpegQualityRequested, stagedBytes, jobId));
                     active++;
                     reserved += stagedBytes;
                 }
@@ -283,7 +289,7 @@ public final class CopyJob {
     }
 
     private Staging prepare(ArchivePaths roots, Path stage, JournalTasks.Task task, LosslessImage images,
-                            boolean optimize, boolean jpegQualityRequested, long reservedBytes) {
+                            boolean optimize, boolean jpegQualityRequested, long reservedBytes, String jobId) {
         Path temporary = part(stage, task);
         try {
             VerifiedCopy.requireDirectory(stage);
@@ -297,6 +303,7 @@ public final class CopyJob {
             if (jpeg || task.file().category() == ArchivePlan.Category.PNG) {
                 if (optimize) {
                     try {
+                        events.accept(new JobEvent.Progress(jobId, task.ordinal(), task.file().relativePath(), "optimizing_image", 0));
                         var result = images.prepare(roots.input(), task.file(), temporary, jpeg);
                         return new Staging(task, result.hash(), result.bytes(), reservedBytes, true,
                                 jpeg && jpegQualityRequested ? "jpeg_quality_uncalibrated" : null, null);
@@ -310,11 +317,30 @@ public final class CopyJob {
                     note = images.available(task.file().category()) ? "image_insufficient_temporary_space" : "image_tool_unavailable";
                 }
             }
-            return new Staging(task, stager.stage(roots.input(), task.file(), temporary), task.file().size(),
+            return new Staging(task, stager.stage(roots.input(), task.file(), temporary, taskProgress(jobId, task)), task.file().size(),
                     reservedBytes, false, note, null);
         } catch (IOException ex) {
             return new Staging(task, null, 0, reservedBytes, false, null, ex);
         }
+    }
+
+    private BiConsumer<String, Long> taskProgress(String jobId, JournalTasks.Task task) {
+        return new BiConsumer<>() {
+            private String lastStage;
+            private long lastTime;
+
+            @Override
+            public void accept(String stage, Long bytes) {
+                long now = System.nanoTime();
+                long total = task.file().size();
+                if (!stage.equals(lastStage) || now - lastTime >= 250_000_000) {
+                    int percent = total == 0 ? 100 : (int) Math.min(100, bytes * 100.0 / total);
+                    events.accept(new JobEvent.Progress(jobId, task.ordinal(), task.file().relativePath(), stage, percent, bytes, total));
+                    lastStage = stage;
+                    lastTime = now;
+                }
+            }
+        };
     }
 
     private void publish(JournalTasks journal, ArchivePaths roots, Path stage, Staging result, String jobId) throws SQLException {
