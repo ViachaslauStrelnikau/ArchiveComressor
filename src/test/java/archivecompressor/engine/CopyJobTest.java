@@ -57,8 +57,23 @@ class CopyJobTest {
         assertEquals(outcome, JobJournal.status(output));
         assertEquals(new JobControl.Saved(outcome, false), JobControl.find(output).orElseThrow());
         assertEquals(outcome, JobControl.pause(output));
+        var existing = assertThrows(IOException.class, () -> JobControl.checkNewDestination(output));
+        assertTrue(existing.getMessage().contains("Новое задание"));
+        assertEquals(outcome, JobJournal.status(output));
         assertThrows(IOException.class, () -> engine.resume(output));
         assertFalse(Files.exists(workspace.serviceDirectory()));
+    }
+
+    @Test
+    void checksNewDestinationWithoutCreatingOrReplacingFiles() throws Exception {
+        JobControl.checkNewDestination(output);
+        assertFalse(Files.exists(output));
+        Files.createDirectory(output);
+        JobControl.checkNewDestination(output);
+
+        Path existing = Files.writeString(output.resolve("Старый результат.txt"), "сохранённый файл");
+        assertThrows(IOException.class, () -> JobControl.checkNewDestination(output));
+        assertEquals("сохранённый файл", Files.readString(existing));
     }
 
     @Test

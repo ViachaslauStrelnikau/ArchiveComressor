@@ -4,6 +4,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -16,6 +17,7 @@ import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -69,6 +71,8 @@ class CopyControlTest {
         assertEquals(1, JobJournal.status(output).copied());
         assertEquals("paused", JobControl.pause(output).state());
         assertFalse(Files.exists(output.resolve("second.txt")));
+        var existing = assertThrows(IOException.class, () -> JobControl.checkNewDestination(output));
+        assertTrue(existing.getMessage().contains("Продолжить"));
         var workspace = JobWorkspace.forDestination(output);
         assertTrue(Files.exists(workspace.journal()));
 

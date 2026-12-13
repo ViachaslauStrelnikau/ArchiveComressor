@@ -16,8 +16,6 @@ import javax.swing.table.DefaultTableModel;
 import java.awt.*;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
-import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.LocalTime;
@@ -66,6 +64,7 @@ final class ArchiveWindow extends JFrame {
     private final JButton pause = new JButton("Пауза");
     private final JButton stop = new JButton("Остановить");
     private final JButton resume = new JButton("Продолжить");
+    private final JButton newJob = new JButton("Новое задание");
     private final JButton report = new JButton("Открыть отчёт");
     private final JLabel notice = new JLabel();
     private final JLabel status = new JLabel("Укажите входную и выходную папки");
@@ -138,7 +137,7 @@ final class ArchiveWindow extends JFrame {
         place(controls, notice, 0, 5, 3, 1, GridBagConstraints.HORIZONTAL);
         var commands = new JPanel(new FlowLayout(FlowLayout.LEADING, 8, 0));
         commands.setOpaque(false);
-        for (var button : List.of(analyze, start, pause, stop, resume)) {
+        for (var button : List.of(analyze, start, pause, stop, resume, newJob)) {
             commands.add(button);
         }
         place(controls, commands, 0, 6, 3, 1, GridBagConstraints.HORIZONTAL);
@@ -228,6 +227,12 @@ final class ArchiveWindow extends JFrame {
         analyze.addActionListener(event -> analyze());
         start.addActionListener(event -> start(false));
         resume.addActionListener(event -> start(true));
+        newJob.addActionListener(event -> {
+            output.setText("");
+            history.setText("");
+            status.setText("Выберите новую или пустую выходную папку.");
+            output.requestFocusInWindow();
+        });
         stop.addActionListener(event -> stop());
         pause.addActionListener(event -> pause());
         report.addActionListener(event -> openReport());
@@ -301,19 +306,8 @@ final class ArchiveWindow extends JFrame {
             overall.setString("Сканирование");
             refreshControls();
             background(() -> {
-                var result = new ArchivePlanner().analyze(source, destination, chosen.jobs(), scanner::set);
-                Path target = result.paths().output();
-                if (JobControl.find(target).isPresent()) {
-                    throw new IOException("Для этого назначения уже сохранено задание.");
-                }
-                if (Files.isDirectory(target)) {
-                    try (var contents = Files.newDirectoryStream(target)) {
-                        if (contents.iterator().hasNext()) {
-                            throw new IOException("Для нового задания выберите пустую папку назначения.");
-                        }
-                    }
-                }
-                return result;
+                JobControl.checkNewDestination(destination);
+                return new ArchivePlanner().analyze(source, destination, chosen.jobs(), scanner::set);
             }, result -> {
                 phase = Phase.IDLE;
                 scanner.set(null);
@@ -452,7 +446,8 @@ final class ArchiveWindow extends JFrame {
 
     private void poll() {
         long now = System.nanoTime();
-        if (reading || now < nextPoll || output.getText().isBlank() || phase == Phase.IDLE && plan != null) {
+        if (reading || now < nextPoll || output.getText().isBlank()
+                || phase == Phase.IDLE && (plan != null || saved != null && saved.completed())) {
             return;
         }
         Path destination;
@@ -471,7 +466,7 @@ final class ArchiveWindow extends JFrame {
                 saved = result.orElseThrow();
                 var snapshot = saved.snapshot();
                 if (previous == null || !previous.snapshot().jobId().equals(snapshot.jobId())) {
-                    if (phase == Phase.IDLE) {
+                    if (phase == Phase.IDLE && !saved.completed()) {
                         restore(DesktopSettings.restore(snapshot));
                     }
                 }
@@ -566,8 +561,8 @@ final class ArchiveWindow extends JFrame {
             case PAUSING -> "Ожидание паузы";
             case STOPPING -> "Останавливается";
             default -> switch (snapshot.state()) {
-                case "completed" -> "Готово";
-                case "completed_with_exceptions" -> "Готово с исключениями";
+                case "completed" -> "Готово. Для следующего запуска нажмите «Новое задание».";
+                case "completed_with_exceptions" -> "Готово с исключениями. Для следующего запуска нажмите «Новое задание».";
                 case "paused" -> "Пауза подтверждена";
                 case "stopped" -> "Остановлено";
                 case "running", "pausing" -> saved.writerActive()
@@ -613,13 +608,14 @@ final class ArchiveWindow extends JFrame {
         boolean idle = phase == Phase.IDLE;
         boolean external = idle && saved != null && saved.writerActive();
         boolean editable = idle && !external;
+        boolean unfinished = saved != null && !saved.completed();
         for (var component : List.of(output, outputBrowse, jobs)) {
             component.setEnabled(editable);
         }
         for (var component : List.of(input, inputBrowse, images, video)) {
-            component.setEnabled(editable && saved == null);
+            component.setEnabled(editable && !unfinished);
         }
-        quality.setEnabled(editable && saved == null && images.getSelectedIndex() == 0);
+        quality.setEnabled(editable && !unfinished && images.getSelectedIndex() == 0);
         notice.setText(images.getSelectedIndex() == 0 || video.getSelectedIndex() != 0
                 ? "Качество JPEG 80 использует Jpegli с проверкой качества. Видео копируется." : " ");
         analyze.setEnabled(editable && saved == null && !input.getText().isBlank() && !output.getText().isBlank());
@@ -627,7 +623,8 @@ final class ArchiveWindow extends JFrame {
         boolean waitingForPause = pausePending || saved != null && saved.writerActive() && saved.snapshot().pauseRequested();
         pause.setEnabled(!waitingForPause && (external || phase == Phase.RUNNING && engineStarted));
         stop.setEnabled(phase == Phase.RUNNING || phase == Phase.PAUSING);
-        resume.setEnabled(editable && saved != null && !saved.snapshot().state().startsWith("completed"));
+        resume.setEnabled(editable && unfinished);
+        newJob.setEnabled(editable && !output.getText().isBlank());
         report.setEnabled(saved != null && saved.snapshot().report().isPresent());
     }
 

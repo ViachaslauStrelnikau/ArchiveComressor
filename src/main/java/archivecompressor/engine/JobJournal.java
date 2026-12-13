@@ -65,7 +65,8 @@ public final class JobJournal {
         if (Files.exists(workspace.journal(), NOFOLLOW_LINKS)) {
             throw new IOException("В назначении уже есть задание. Используйте status или resume.");
         }
-        requireEmptyDestination(workspace.destination());
+        checkEmptyDestination(workspace.destination());
+        Files.createDirectories(workspace.destination());
         Path pending = Files.createTempFile(workspace.serviceDirectory(), "initialize-", ".sqlite");
         try {
             try (var connection = connect(pending, false)) {
@@ -91,15 +92,13 @@ public final class JobJournal {
         }
     }
 
-    private static void requireEmptyDestination(Path output) throws IOException {
+    static void checkEmptyDestination(Path output) throws IOException {
         if (Files.exists(output, NOFOLLOW_LINKS)) {
             try (var entries = Files.newDirectoryStream(output)) {
                 if (entries.iterator().hasNext()) {
-                    throw new IOException("Для нового задания требуется пустая папка назначения: " + output);
+                    throw new IOException("В выходной папке уже есть файлы. Для нового задания выберите пустую папку: " + output);
                 }
             }
-        } else {
-            Files.createDirectories(output);
         }
     }
 

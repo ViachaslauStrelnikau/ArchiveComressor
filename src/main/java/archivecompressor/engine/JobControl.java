@@ -12,7 +12,27 @@ import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 public final class JobControl {
     private JobControl() {}
 
-    public record Saved(JobJournal.Snapshot snapshot, boolean writerActive) {}
+    public record Saved(JobJournal.Snapshot snapshot, boolean writerActive) {
+        public boolean completed() {
+            return JobJournal.completed(snapshot);
+        }
+    }
+
+    public static void checkNewDestination(Path output) throws IOException, SQLException {
+        Path target = ArchivePaths.resolveDestination(output);
+        var existing = find(target);
+        if (existing.isPresent()) {
+            var job = existing.get();
+            if (job.completed()) {
+                throw new IOException("В этой папке уже есть результат. Нажмите «Новое задание» и выберите пустую выходную папку.");
+            }
+            if (job.writerActive()) {
+                throw new IOException("В этой папке выполняется задание. Для нового задания выберите другую папку.");
+            }
+            throw new IOException("Для этой папки сохранено незавершённое задание. Нажмите «Продолжить» или выберите другую папку.");
+        }
+        JobJournal.checkEmptyDestination(target);
+    }
 
     public static Optional<Saved> find(Path output) throws IOException, SQLException {
         var workspace = JobWorkspace.forDestination(output);
