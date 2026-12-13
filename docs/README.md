@@ -7,6 +7,7 @@
 - [Протокол сравнения алгоритмов](pilot-protocol.md)
 - [Итоги выбора алгоритмов и отчёты по категориям](pilot-summary.md)
 - [Профили JPEG и HEVC для интеграции](compression-profiles.md)
+- [Переносимая сборка и выпускная приёмка Windows](windows-package.md)
 - [Повторный пилот документов после исключения встроенных JPEG](pilot-documents-no-jpeg.md)
 - [Совместимый ZIP для Проводника Windows и Total Commander](pilot-documents-zip.md)
 - [Инструкции для агентов](../AGENTS.md)

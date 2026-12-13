@@ -32,7 +32,10 @@ final class NativeTools {
 
     static Path configuredDirectory() {
         String configured = System.getenv("ARCHIVE_COMPRESS_TOOLS");
-        return Path.of(configured == null || configured.isBlank() ? "tools" : configured).toAbsolutePath().normalize();
+        if (configured == null || configured.isBlank()) {
+            configured = System.getProperty("archivecompress.tools", "tools");
+        }
+        return Path.of(configured).toAbsolutePath().normalize();
     }
 
     static Map<String, String> inspect(Path directory) throws InterruptedIOException {
