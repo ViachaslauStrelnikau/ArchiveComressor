@@ -678,7 +678,7 @@ final class ArchiveWindow extends JFrame {
         quality.setEnabled(editable && !unfinished && images.getSelectedIndex() == 0);
         progressive.setEnabled(editable && !unfinished);
         notice.setText(images.getSelectedIndex() == 0 || video.getSelectedIndex() != 0
-                ? "JPEG кодируется с выбранным качеством и проверяется. Видео копируется." : " ");
+                ? "JPEG кодируется с выбранным качеством. Видео копируется." : " ");
         analyze.setEnabled(editable && !unfinished && !input.getText().isBlank() && !output.getText().isBlank());
         start.setEnabled(editable && !unfinished && plan != null);
         boolean waitingForPause = pausePending || saved != null && saved.writerActive() && saved.snapshot().pauseRequested();

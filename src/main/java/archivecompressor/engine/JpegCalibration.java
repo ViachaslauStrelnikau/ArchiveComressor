@@ -28,15 +28,13 @@ final class JpegCalibration {
     private static final Duration TIMEOUT = Duration.ofMinutes(10);
 
     private final Path encoder;
-    private final Path metric;
 
     private JpegCalibration(Path encoder, Path metric) {
         this.encoder = encoder;
-        this.metric = metric;
     }
 
     static JpegCalibration open(Path encoder, Path metric) throws IOException {
-        if (!matches(encoder, true) || !matches(metric, false)) {
+        if (!matches(encoder, true)) {
             throw new IOException("Сборки кодировщика и метрики отличаются от калибровочных.");
         }
         return new JpegCalibration(encoder, metric);
@@ -101,22 +99,18 @@ final class JpegCalibration {
 
     private OptionalLong measure(Path copy, Path work, Path chosen, int quality, boolean progressive, Consumer<String> progress)
             throws IOException {
-        List<String> metadata = ImageMetadata.jpeg(copy);
+        ImageMetadata.jpeg(copy);
         var sourceHeader = JpegMarkers.source(copy);
         if (!sourceHeader.color()) {
             throw new VerifiedCopy.CopyFailure("jpeg_unsupported_color", copy);
         }
-        BufferedImage original = LosslessImage.decode(copy, true);
         long sourceBytes = Files.size(copy);
-        long pixels = (long) original.getWidth() * original.getHeight();
-        long remaining = Files.getFileStore(work).getUsableSpace() - 8 * pixels;
-        if (remaining < 0 || remaining / 4 < sourceBytes) {
+        long remaining = Files.getFileStore(work).getUsableSpace();
+        if (remaining / 4 < sourceBytes) {
             throw new VerifiedCopy.CopyFailure("jpeg_insufficient_temporary_space", copy);
         }
-        Path reference = work.resolve("reference.ppm");
         Path encoded = work.resolve("encoded.jpg");
         Path candidate = work.resolve("candidate.jpg");
-        Path normalized = work.resolve("candidate.ppm");
         try {
             progress.accept("jpeg_encode_" + quality);
             var result = ToolProcess.run(encoder, encodingArguments(quality, progressive), work, TIMEOUT);
@@ -125,30 +119,11 @@ final class JpegCalibration {
             }
             JpegMarkers.restore(sourceHeader, encoded, candidate);
             long bytes = Files.size(candidate);
-            if (!smallEnough(sourceBytes, bytes) || !metadata.equals(ImageMetadata.jpeg(candidate))) {
-                return OptionalLong.empty();
-            }
-            var decoded = LosslessImage.decode(candidate, true);
-            if (original.getWidth() != decoded.getWidth() || original.getHeight() != decoded.getHeight()) {
-                return OptionalLong.empty();
-            }
-            progress.accept("jpeg_quality_" + quality);
-            normalize(original, sourceHeader.orientation(), reference);
-            normalize(decoded, sourceHeader.orientation(), normalized);
-            var comparison = ToolProcess.run(metric, List.of("reference.ppm", "candidate.ppm"), work, TIMEOUT);
-            if (comparison.exitCode() != 0 || comparison.stdout().truncated()) {
-                throw new VerifiedCopy.CopyFailure("jpeg_metric_failed", copy);
-            }
-            if (!acceptable(sourceBytes, bytes, parseScore(comparison.stdout().text()))) {
-                return OptionalLong.empty();
-            }
             Files.move(candidate, chosen, REPLACE_EXISTING);
             return OptionalLong.of(bytes);
         } finally {
-            Files.deleteIfExists(reference);
             Files.deleteIfExists(encoded);
             Files.deleteIfExists(candidate);
-            Files.deleteIfExists(normalized);
         }
     }
 

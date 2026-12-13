@@ -415,7 +415,7 @@ public final class CopyJob {
                                         progressive, stageChanged);
                                 if (result.isPresent()) {
                                     return new Staging(task, result.get().hash(), result.get().bytes(), reservedBytes, memoryCost, true,
-                                            "jpegli_verified", null);
+                                            "jpegli_encoded", null);
                                 }
                                 note = "jpeg_quality_rejected";
                             } catch (InterruptedIOException ex) {
@@ -424,6 +424,10 @@ public final class CopyJob {
                                 note = ex instanceof VerifiedCopy.CopyFailure ? errorCode(ex) : "jpeg_profile_failed";
                             }
                         }
+                    }
+                    if (jpeg && jpegQuality.isPresent()) {
+                        return new Staging(task, stager.stage(roots.input(), task.file(), temporary, taskProgress(jobId, task)),
+                                task.file().size(), reservedBytes, memoryCost, false, note, null);
                     }
                     if (images.available(task.file().category())) {
                         try {

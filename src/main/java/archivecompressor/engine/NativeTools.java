@@ -70,8 +70,7 @@ final class NativeTools {
     }
 
     static JpegCalibration jpegProfile(Map<String, String> versions) throws InterruptedIOException {
-        if (!Tool.CJPEGLI.marker.equals(versions.get(Tool.CJPEGLI.key))
-                || !Tool.SSIMULACRA2.marker.equals(versions.get(Tool.SSIMULACRA2.key))) {
+        if (!Tool.CJPEGLI.marker.equals(versions.get(Tool.CJPEGLI.key))) {
             return null;
         }
         Path directory = configuredDirectory();
