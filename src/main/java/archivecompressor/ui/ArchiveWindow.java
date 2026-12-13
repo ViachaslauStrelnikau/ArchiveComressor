@@ -297,6 +297,7 @@ final class ArchiveWindow extends JFrame {
             generation++;
             phase = Phase.ANALYZING;
             status.setText("Анализ архива");
+            overall.setValue(0);
             overall.setIndeterminate(true);
             overall.setString("Сканирование");
             refreshControls();
