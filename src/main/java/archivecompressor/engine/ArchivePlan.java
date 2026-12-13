@@ -41,10 +41,14 @@ public record ArchivePlan(ArchivePaths paths, List<Path> directories, List<FileT
     }
 
     public enum Category {
-        DOCUMENT, JPEG, PNG, VIDEO, OTHER;
+        DOCUMENT, JPEG, PNG, VIDEO, OTHER, IMAGE;
 
         public String key() {
             return name().toLowerCase(Locale.ROOT);
+        }
+
+        boolean usesZip() {
+            return this == DOCUMENT || this == OTHER;
         }
 
         static Category from(Path name) {
@@ -55,7 +59,11 @@ public record ArchivePlan(ArchivePaths paths, List<Path> directories, List<FileT
                 case "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "rtf", "csv", "txt" -> DOCUMENT;
                 case "jpg", "jpeg" -> JPEG;
                 case "png" -> PNG;
-                case "mp4", "mov", "mkv", "avi", "mpeg", "mpg", "webm", "m4v", "wmv", "mts", "m2ts" -> VIDEO;
+                case "bmp", "gif", "tif", "tiff", "webp", "heic", "heif", "avif", "jxl", "jp2", "j2k",
+                        "jpe", "jfif", "ico", "svg", "svgz", "psd", "tga", "dng", "cr2", "cr3", "nef", "arw",
+                        "raf", "orf", "rw2" -> IMAGE;
+                case "mp4", "mov", "mkv", "avi", "mpeg", "mpg", "webm", "m4v", "wmv", "mts", "m2ts",
+                        "3gp", "3g2", "flv", "mxf", "vob", "ogv", "asf", "m2t", "rmvb" -> VIDEO;
                 default -> OTHER;
             };
         }

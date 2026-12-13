@@ -32,10 +32,14 @@ class ZipJournalTest {
                     Map.of("7z", NativeTools.UNAVAILABLE));
             try (var connection = JobJournal.openForExecution(workspace)) {
                 var journal = new ZipJournal(connection);
-                var root = journal.first("queued", 0).orElseThrow();
-                var child = journal.first("queued", root.id()).orElseThrow();
-                assertEquals(Path.of("Договор-2.zip"), root.output());
+                var first = journal.first("queued", 0).orElseThrow();
+                var second = journal.first("queued", first.id()).orElseThrow();
+                var child = journal.first("queued", second.id()).orElseThrow();
+                assertEquals(Path.of("Договор-2.zip"), first.output());
+                assertEquals(Path.of("Договор-3.zip"), second.output());
                 assertEquals(Path.of("Отчёты", "Итог.zip"), child.output());
+                var root = journal.members(first).getFirst().source().relativePath().equals(Path.of("Договор.txt"))
+                        ? first : second;
                 assertEquals(1, journal.members(root).size());
                 assertEquals(1, journal.members(child).size());
                 savePublishing(journal, root, Files.writeString(output.resolve(root.output()), "published"));
@@ -54,6 +58,36 @@ class ZipJournalTest {
         assertFalse(Files.exists(output.resolve("Договор.txt")));
         assertEquals("foreign content", Files.readString(output.resolve("Отчёты/Итог.zip")));
         assertEquals("existing archive", Files.readString(output.resolve("ДоГоВоР.ZIP")));
+    }
+
+    @Test
+    void plansIndividualZipsForAllNonMediaFiles() throws Exception {
+        Path input = Files.createDirectory(temporary.resolve("Входная папка"));
+        Path output = temporary.resolve("Выход");
+        var archiveInputs = java.util.Set.of("план.dwg", "резерв.bak", "настройки.ini", "старый.rar", "без расширения");
+        for (String file : archiveInputs) {
+            Files.writeString(input.resolve(file), "content");
+        }
+        for (String media : java.util.List.of("фото.jpg", "схема.png", "скан.tiff", "рисунок.webp", "ролик.mp4", "ролик.3gp")) {
+            Files.writeString(input.resolve(media), "format classification fixture");
+        }
+        var plan = new ArchivePlanner().analyze(input, output, Parallelism.AUTO);
+        var workspace = JobWorkspace.forDestination(output);
+        var planned = new java.util.HashSet<String>();
+        try (var ignored = workspace.lock()) {
+            JobJournal.initialize(workspace, plan, CompressionSettings.DEFAULT, Parallelism.AUTO, "test",
+                    Map.of("7z", NativeTools.UNAVAILABLE));
+            try (var connection = JobJournal.openForExecution(workspace)) {
+                var journal = new ZipJournal(connection);
+                for (var entry = journal.first("queued", 0); entry.isPresent();
+                     entry = journal.first("queued", entry.orElseThrow().id())) {
+                    var members = journal.members(entry.orElseThrow());
+                    assertEquals(1, members.size());
+                    planned.add(members.getFirst().source().relativePath().toString());
+                }
+            }
+        }
+        assertEquals(archiveInputs, planned);
     }
 
     private static void savePublishing(ZipJournal journal, ZipJournal.Group group, Path file) throws Exception {
