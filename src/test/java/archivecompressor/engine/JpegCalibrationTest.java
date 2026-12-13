@@ -8,7 +8,10 @@ import org.junit.jupiter.api.io.TempDir;
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -96,5 +99,63 @@ class JpegCalibrationTest {
         assertEquals(ImageMetadata.jpeg(source), ImageMetadata.jpeg(candidate));
         assertEquals(6, JpegMarkers.source(candidate).orientation());
         assertEquals(16, LosslessImage.decode(candidate, true).getWidth());
+    }
+
+    @Test
+    void acceptsTheSamsungNv8PreviewOnlyInQualityMode() throws Exception {
+        byte[] preview = jpeg(640, 480);
+        Path source = withCameraTrailer("NV8 , VLUU NV8 ", preview, new byte[0]);
+
+        assertTrue(ImageMetadata.validateJpegForEncoding(source));
+        assertEquals("jpeg_trailing_data", assertThrows(VerifiedCopy.CopyFailure.class,
+                () -> ImageMetadata.jpeg(source)).code);
+    }
+
+    @Test
+    void rejectsUnrecognizedCameraTrailers() throws Exception {
+        byte[] preview = jpeg(640, 480);
+        Path unknownCamera = withCameraTrailer("Another camera", preview, new byte[0]);
+        assertEquals("jpeg_trailing_data", assertThrows(VerifiedCopy.CopyFailure.class,
+                () -> ImageMetadata.validateJpegForEncoding(unknownCamera)).code);
+
+        Path extraData = withCameraTrailer("NV8 , VLUU NV8 ", preview, new byte[]{1});
+        assertEquals("jpeg_trailing_data", assertThrows(VerifiedCopy.CopyFailure.class,
+                () -> ImageMetadata.validateJpegForEncoding(extraData)).code);
+
+        Path wrongDimensions = withCameraTrailer("NV8 , VLUU NV8 ", jpeg(320, 240), new byte[0]);
+        assertEquals("jpeg_trailing_data", assertThrows(VerifiedCopy.CopyFailure.class,
+                () -> ImageMetadata.validateJpegForEncoding(wrongDimensions)).code);
+    }
+
+    private Path withCameraTrailer(String model, byte[] preview, byte[] extra) throws IOException {
+        byte[] makeTag = "SAMSUNG TECHWIN\0".getBytes(StandardCharsets.US_ASCII);
+        byte[] modelTag = (model + "\0").getBytes(StandardCharsets.US_ASCII);
+        int dataOffset = 8 + 2 + 2 * 12 + 4;
+        var tiff = ByteBuffer.allocate(dataOffset + makeTag.length + modelTag.length).order(ByteOrder.LITTLE_ENDIAN);
+        tiff.putShort((short) 0x4949).putShort((short) 42).putInt(8).putShort((short) 2);
+        tiff.putShort((short) 0x010f).putShort((short) 2).putInt(makeTag.length).putInt(dataOffset);
+        tiff.putShort((short) 0x0110).putShort((short) 2).putInt(modelTag.length).putInt(dataOffset + makeTag.length);
+        tiff.putInt(0).put(makeTag).put(modelTag);
+
+        byte[] primary = jpeg(1280, 960);
+        var path = Files.createTempFile(temporary, "Фото с превью ", ".jpg");
+        try (var file = new DataOutputStream(Files.newOutputStream(path))) {
+            file.writeShort(0xffd8);
+            file.writeShort(0xffe1);
+            file.writeShort(2 + 6 + tiff.capacity());
+            file.writeBytes("Exif\0\0");
+            file.write(tiff.array());
+            file.write(primary, 2, primary.length - 2);
+            file.write(new byte[15]);
+            file.write(preview);
+            file.write(extra);
+        }
+        return path;
+    }
+
+    private static byte[] jpeg(int width, int height) throws IOException {
+        var bytes = new ByteArrayOutputStream();
+        ImageIO.write(new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB), "JPEG", bytes);
+        return bytes.toByteArray();
     }
 }

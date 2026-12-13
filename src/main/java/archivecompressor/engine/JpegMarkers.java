@@ -6,6 +6,7 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -40,8 +41,7 @@ final class JpegMarkers {
                 if (segment.marker() == 0xc0 || segment.marker() == 0xc1 || segment.marker() == 0xc2) {
                     color = segment.payload().length >= 6 && segment.payload()[5] == 3;
                 }
-                if (segment.marker() == 0xe1 && Arrays.equals(segment.payload(), 0, Math.min(6, segment.payload().length),
-                        EXIF, 0, EXIF.length)) {
+                if (segment.marker() == 0xe1 && isExif(segment.payload())) {
                     if (exifSeen) {
                         throw invalidExif();
                     }
@@ -121,7 +121,41 @@ final class JpegMarkers {
         return new DataInputStream(new BufferedInputStream(Files.newInputStream(path, NOFOLLOW_LINKS)));
     }
 
-    private static int orientation(byte[] exif) throws IOException {
+    static boolean isExif(byte[] data) {
+        return data.length >= EXIF.length && Arrays.equals(data, 0, EXIF.length, EXIF, 0, EXIF.length);
+    }
+
+    static boolean isSamsungNv8(byte[] exif) throws IOException {
+        if (exif == null) {
+            return false;
+        }
+        var tiff = exifDirectory(exif);
+        int entries = Short.toUnsignedInt(tiff.getShort());
+        boolean make = false;
+        boolean model = false;
+        for (int i = 0; i < entries; i++) {
+            int entry = tiff.position() + i * 12;
+            switch (tiff.getShort(entry)) {
+                case 0x010f -> make = matchesAsciiTag(tiff, entry, "SAMSUNG TECHWIN");
+                case 0x0110 -> model = matchesAsciiTag(tiff, entry, "NV8 , VLUU NV8");
+                default -> { }
+            }
+        }
+        return make && model;
+    }
+
+    private static boolean matchesAsciiTag(ByteBuffer tiff, int entry, String expected) {
+        int length = tiff.getInt(entry + 4);
+        int offset = tiff.getInt(entry + 8);
+        if (tiff.getShort(entry + 2) != 2 || length <= expected.length()
+                || offset < 8 || offset > tiff.capacity() - length || tiff.get(offset + length - 1) != 0) {
+            return false;
+        }
+        var data = new String(tiff.array(), tiff.arrayOffset() + offset, length - 1, StandardCharsets.US_ASCII);
+        return data.stripTrailing().equals(expected);
+    }
+
+    private static ByteBuffer exifDirectory(byte[] exif) throws IOException {
         var tiff = ByteBuffer.wrap(exif, EXIF.length, exif.length - EXIF.length).slice();
         if (tiff.capacity() < 8) {
             throw invalidExif();
@@ -139,9 +173,15 @@ final class JpegMarkers {
         if (tiff.capacity() - offset - 2 < entries * 12) {
             throw invalidExif();
         }
+        return tiff.position(offset);
+    }
+
+    private static int orientation(byte[] exif) throws IOException {
+        var tiff = exifDirectory(exif);
+        int entries = Short.toUnsignedInt(tiff.getShort());
         int orientation = 0;
         for (int i = 0; i < entries; i++) {
-            int entry = offset + 2 + i * 12;
+            int entry = tiff.position() + i * 12;
             if (tiff.getShort(entry) == 0x112) {
                 int value = Short.toUnsignedInt(tiff.getShort(entry + 8));
                 if (orientation != 0 || tiff.getShort(entry + 2) != 3 || tiff.getInt(entry + 4) != 1

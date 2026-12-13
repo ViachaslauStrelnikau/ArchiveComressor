@@ -99,7 +99,7 @@ final class JpegCalibration {
 
     private OptionalLong measure(Path copy, Path work, Path chosen, int quality, boolean progressive, Consumer<String> progress)
             throws IOException {
-        ImageMetadata.jpeg(copy);
+        boolean hasPreview = ImageMetadata.validateJpegForEncoding(copy);
         var sourceHeader = JpegMarkers.source(copy);
         if (!sourceHeader.color()) {
             throw new VerifiedCopy.CopyFailure("jpeg_unsupported_color", copy);
@@ -118,6 +118,9 @@ final class JpegCalibration {
                 throw new VerifiedCopy.CopyFailure("jpeg_encoder_failed", copy);
             }
             JpegMarkers.restore(sourceHeader, encoded, candidate);
+            if (hasPreview) {
+                ImageMetadata.jpeg(candidate);
+            }
             long bytes = Files.size(candidate);
             Files.move(candidate, chosen, REPLACE_EXISTING);
             return OptionalLong.of(bytes);

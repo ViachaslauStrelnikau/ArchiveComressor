@@ -2,6 +2,7 @@ package archivecompressor.engine;
 
 import java.io.BufferedInputStream;
 import java.io.DataInputStream;
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.nio.charset.StandardCharsets;
@@ -123,49 +124,99 @@ final class ImageMetadata {
 
     static List<String> jpeg(Path path) throws IOException {
         var metadata = new ArrayList<String>();
-        var digest = sha256();
+        jpeg(path, metadata, false);
+        return metadata;
+    }
+
+    static boolean validateJpegForEncoding(Path path) throws IOException {
+        return jpeg(path, new ArrayList<>(), true);
+    }
+
+    private static boolean jpeg(Path path, List<String> metadata, boolean allowPreview) throws IOException {
         try (var input = open(path)) {
             if (input.readUnsignedShort() != 0xffd8) {
                 throw failure(path);
             }
-            boolean scan = false;
-            boolean frame = false;
-            while (true) {
-                int marker = jpegMarker(input, scan, path);
-                if (marker == 0xd9 && frame) {
-                    if (input.read() != -1) {
-                        throw new VerifiedCopy.CopyFailure("jpeg_trailing_data", path);
-                    }
-                    return metadata;
-                }
-                if (marker < 0xc0 || marker == 0xd8 || marker == 0xd9) {
-                    throw failure(path);
-                }
-                int length = input.readUnsignedShort() - 2;
-                if (length < 0) {
-                    throw failure(path);
-                }
-                byte[] data = new byte[length];
-                input.readFully(data);
-                switch (marker) {
-                    case 0xc0, 0xc1, 0xc2 -> {
-                        if (frame || length < 6 || data[0] != 8 || data[5] != 1 && data[5] != 3) {
-                            throw failure(path);
-                        }
-                        frame = true;
-                    }
-                    case 0xc4, 0xda, 0xdb, 0xdd -> {
-                        // Huffman, scan, quantization and restart parameters belong to the image encoding.
-                    }
-                    default -> {
-                        if (!supportedJpegMetadata(marker, data)) {
-                            throw failure(path);
-                        }
-                        metadata.add(marker + ":" + HexFormat.of().formatHex(digest.digest(data)));
-                    }
-                }
-                scan = marker == 0xda;
+            JpegFrame frame = readJpegFrame(input, metadata, path);
+            int next = input.read();
+            if (next == -1) {
+                return false;
             }
+            if (allowPreview && JpegMarkers.isSamsungNv8(frame.exif()) && isNv8Preview(input, next, frame, path)) {
+                return true;
+            }
+            throw new VerifiedCopy.CopyFailure("jpeg_trailing_data", path);
+        }
+    }
+
+    private record JpegFrame(int width, int height, byte[] exif) {}
+
+    private static boolean isNv8Preview(DataInputStream input, int next, JpegFrame main, Path path) throws IOException {
+        // The camera writes up to 15 zero bytes between the main image and its VGA preview.
+        for (int padding = 0; next == 0 && padding < 15; padding++) {
+            next = input.read();
+        }
+        if (next != 0xff || input.read() != 0xd8) {
+            return false;
+        }
+        try {
+            JpegFrame preview = readJpegFrame(input, new ArrayList<>(), path);
+            return preview.width() == 640 && preview.height() == 480
+                    && main.width() > preview.width() && main.height() > preview.height()
+                    && main.width() * preview.height() == main.height() * preview.width()
+                    && input.read() == -1;
+        } catch (EOFException | VerifiedCopy.CopyFailure ex) {
+            return false;
+        }
+    }
+
+    private static JpegFrame readJpegFrame(DataInputStream input, List<String> metadata, Path path) throws IOException {
+        var digest = sha256();
+        boolean scan = false;
+        boolean sawScan = false;
+        int width = 0;
+        int height = 0;
+        byte[] exif = null;
+        while (true) {
+            int marker = jpegMarker(input, scan, path);
+            if (marker == 0xd9 && width > 0 && sawScan) {
+                return new JpegFrame(width, height, exif);
+            }
+            if (marker < 0xc0 || marker == 0xd8 || marker == 0xd9) {
+                throw failure(path);
+            }
+            int length = input.readUnsignedShort() - 2;
+            if (length < 0) {
+                throw failure(path);
+            }
+            byte[] data = new byte[length];
+            input.readFully(data);
+            switch (marker) {
+                case 0xc0, 0xc1, 0xc2 -> {
+                    if (width > 0 || length < 6 || data[0] != 8 || data[5] != 1 && data[5] != 3) {
+                        throw failure(path);
+                    }
+                    height = Byte.toUnsignedInt(data[1]) << 8 | Byte.toUnsignedInt(data[2]);
+                    width = Byte.toUnsignedInt(data[3]) << 8 | Byte.toUnsignedInt(data[4]);
+                    if (height == 0 || width == 0) {
+                        throw failure(path);
+                    }
+                }
+                case 0xda -> sawScan = true;
+                case 0xc4, 0xdb, 0xdd -> {
+                    // Huffman, quantization and restart parameters belong to the image encoding.
+                }
+                default -> {
+                    if (!supportedJpegMetadata(marker, data)) {
+                        throw failure(path);
+                    }
+                    metadata.add(marker + ":" + HexFormat.of().formatHex(digest.digest(data)));
+                    if (marker == 0xe1 && JpegMarkers.isExif(data)) {
+                        exif = data;
+                    }
+                }
+            }
+            scan = marker == 0xda;
         }
     }
 
