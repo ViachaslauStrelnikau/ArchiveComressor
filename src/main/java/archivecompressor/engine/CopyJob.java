@@ -68,7 +68,15 @@ public final class CopyJob {
 
     public JobJournal.Snapshot start(Path input, Path output, CompressionSettings compression, Parallelism jobs, String version,
                                      Cancellation cancellation) throws IOException, SQLException {
-        ArchivePlan plan = new ArchivePlanner().analyze(input, output, jobs);
+        return start(new ArchivePlanner().analyze(input, output, jobs), compression, jobs, version, cancellation);
+    }
+
+    public JobJournal.Snapshot start(ArchivePlan plan, CompressionSettings compression, Parallelism jobs, String version,
+                                     Cancellation cancellation) throws IOException, SQLException {
+        var current = ArchivePaths.resolve(plan.paths().input(), plan.paths().output());
+        if (!current.equals(plan.paths())) {
+            throw new IOException("Исходный путь или назначение изменились после анализа.");
+        }
         JobWorkspace workspace = JobWorkspace.forDestination(plan.paths().output());
         if (!workspace.destination().equals(plan.paths().output())) {
             throw new IOException("Путь назначения изменился после анализа.");

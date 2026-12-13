@@ -95,9 +95,9 @@ final class ZipPass {
                         if (!(ex.getCause() instanceof IOException)) {
                             throw new IOException("Сбой упаковки ZIP.", ex.getCause());
                         }
-                        fallback(group, reason((IOException) ex.getCause()));
+                        fallbackActive(group, reason((IOException) ex.getCause()));
                     } catch (IOException ex) {
-                        fallback(group, reason(ex));
+                        fallbackActive(group, reason(ex));
                     } finally {
                         if (!cancellation.stopped()) {
                             Files.deleteIfExists(candidate);
@@ -149,6 +149,11 @@ final class ZipPass {
 
     private void fallback(ZipJournal.Group group, String reason) throws SQLException {
         journal.finish(group, "skipped", "queued", reason);
+    }
+
+    private void fallbackActive(ZipJournal.Group group, String reason) throws SQLException {
+        fallback(group, reason);
+        events.accept(new JobEvent.Finished(jobId, -group.id(), group.output(), "fallback", reason));
     }
 
     private static String reason(IOException ex) {

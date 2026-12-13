@@ -1,12 +1,26 @@
 package archivecompressor.engine;
 
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
 import java.util.Objects;
+import java.util.Optional;
+
+import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 
 public final class JobControl {
     private JobControl() {}
+
+    public record Saved(JobJournal.Snapshot snapshot, boolean writerActive) {}
+
+    public static Optional<Saved> find(Path output) throws IOException, SQLException {
+        var workspace = JobWorkspace.forDestination(output);
+        if (!Files.exists(workspace.journal(), NOFOLLOW_LINKS)) {
+            return Optional.empty();
+        }
+        return Optional.of(new Saved(JobJournal.read(workspace), workspace.writerActive()));
+    }
 
     public static JobJournal.Snapshot pause(Path output) throws IOException, SQLException, InterruptedException {
         JobWorkspace workspace = JobWorkspace.forDestination(output);

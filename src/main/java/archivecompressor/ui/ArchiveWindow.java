@@ -1,0 +1,655 @@
+package archivecompressor.ui;
+
+import archivecompressor.engine.ArchivePlanner;
+import archivecompressor.engine.CompressionSettings;
+import archivecompressor.engine.CompressionSettings.VideoQuality;
+import archivecompressor.engine.CopyJob;
+import archivecompressor.engine.JobControl;
+import archivecompressor.engine.JobEvent;
+import archivecompressor.engine.JobJournal;
+import archivecompressor.engine.Parallelism;
+
+import javax.swing.*;
+import javax.swing.event.DocumentEvent;
+import javax.swing.event.DocumentListener;
+import javax.swing.table.DefaultTableModel;
+import java.awt.*;
+import java.awt.event.WindowAdapter;
+import java.awt.event.WindowEvent;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.time.LocalTime;
+import java.time.format.DateTimeFormatter;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Optional;
+import java.util.OptionalInt;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
+import java.util.prefs.Preferences;
+
+final class ArchiveWindow extends JFrame {
+    private enum Phase { IDLE, ANALYZING, RUNNING, PAUSING, STOPPING }
+    private record Active(JobEvent.Progress event, long started) {}
+
+    private static final Color PAPER = new Color(0xf4f6fa);
+    private static final Color INK = new Color(0x172b45);
+    private static final Color MUTED = new Color(0x4d6076);
+    private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("HH:mm:ss");
+    private static final String AUTO = "Авто";
+    private static final String LOSSLESS = "Без потерь";
+
+    private final String version;
+    private final Preferences preferences = Preferences.userNodeForPackage(ArchiveWindow.class);
+    private final java.util.concurrent.ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor();
+    private final ConcurrentLinkedQueue<JobEvent> events = new ConcurrentLinkedQueue<>();
+    private final AtomicReference<ArchivePlanner.Scan> scanner = new AtomicReference<>();
+    private final LinkedHashMap<Long, Active> active = new LinkedHashMap<>();
+    private final Timer timer = new Timer(250, event -> refresh());
+    private final JTextField input = new JTextField();
+    private final JTextField output = new JTextField();
+    private final JButton inputBrowse = new JButton("Обзор…");
+    private final JButton outputBrowse = new JButton("Обзор…");
+    private final JComboBox<String> images = new JComboBox<>(new String[]{"Качество JPEG", LOSSLESS});
+    private final JSpinner quality = new JSpinner(new SpinnerNumberModel(80, 70, 100, 1));
+    private final JComboBox<String> video = new JComboBox<>(new String[]{"Сохранить оригинал", "Максимальное качество",
+            "Высокое качество", "Меньший размер"});
+    private final JTextField jobs = new JTextField(AUTO, 5);
+    private final JButton analyze = new JButton("Анализировать");
+    private final JButton start = new JButton("Начать");
+    private final JButton pause = new JButton("Пауза");
+    private final JButton stop = new JButton("Остановить");
+    private final JButton resume = new JButton("Продолжить");
+    private final JButton report = new JButton("Открыть отчёт");
+    private final JLabel notice = new JLabel();
+    private final JLabel status = new JLabel("Укажите входную и выходную папки");
+    private final JLabel counts = new JLabel(" ");
+    private final JProgressBar overall = new JProgressBar();
+    private final JTextArea history = new JTextArea(5, 65);
+    private final DefaultTableModel rows = new DefaultTableModel(new String[]{"Относительный путь", "Этап", "Прогресс", "Время"}, 0) {
+        @Override public boolean isCellEditable(int row, int column) { return false; }
+    };
+    private final JTable tasks = new JTable(rows);
+
+    private Phase phase = Phase.IDLE;
+    private DesktopSettings.Prepared plan;
+    private JobControl.Saved saved;
+    private CopyJob.Cancellation cancellation;
+    private Path runOutput;
+    private long started;
+    private long generation;
+    private long nextPoll;
+    private boolean reading;
+    private boolean restoring;
+    private boolean engineStarted;
+    private boolean pausePending;
+    private boolean closing;
+
+    ArchiveWindow(String version) {
+        super("ArchiveCompress");
+        this.version = version;
+        setDefaultCloseOperation(DO_NOTHING_ON_CLOSE);
+        setMinimumSize(new Dimension(710, 645));
+        setContentPane(content());
+        setupActions();
+        restore(load());
+        refreshControls();
+        setSize(850, 740);
+        setLocationRelativeTo(null);
+        timer.start();
+    }
+
+    private JPanel content() {
+        var root = new JPanel(new BorderLayout(0, 14));
+        root.setBorder(BorderFactory.createEmptyBorder(18, 22, 18, 22));
+        root.setBackground(PAPER);
+        var controls = new JPanel(new GridBagLayout());
+        controls.setOpaque(false);
+        var title = new JLabel("Сжатие архива");
+        title.setFont(title.getFont().deriveFont(Font.BOLD, 24f));
+        title.setForeground(INK);
+        place(controls, title, 0, 0, 3, 0, GridBagConstraints.HORIZONTAL);
+        row(controls, "Входная папка", input, inputBrowse, 1);
+        row(controls, "Выходная папка", output, outputBrowse, 2);
+        var imagePanel = new JPanel(new FlowLayout(FlowLayout.LEADING, 0, 0));
+        imagePanel.setOpaque(false);
+        imagePanel.add(images);
+        imagePanel.add(Box.createHorizontalStrut(10));
+        imagePanel.add(quality);
+        row(controls, "Изображения", imagePanel, null, 3);
+        var videoPanel = new JPanel(new FlowLayout(FlowLayout.LEADING, 0, 0));
+        videoPanel.setOpaque(false);
+        videoPanel.add(video);
+        videoPanel.add(Box.createHorizontalStrut(18));
+        var jobsLabel = new JLabel("Параллельность ");
+        jobsLabel.setLabelFor(jobs);
+        videoPanel.add(jobsLabel);
+        videoPanel.add(jobs);
+        row(controls, "Видео", videoPanel, null, 4);
+        notice.setForeground(MUTED);
+        place(controls, notice, 0, 5, 3, 1, GridBagConstraints.HORIZONTAL);
+        var commands = new JPanel(new FlowLayout(FlowLayout.LEADING, 8, 0));
+        commands.setOpaque(false);
+        for (var button : List.of(analyze, start, pause, stop, resume)) {
+            commands.add(button);
+        }
+        place(controls, commands, 0, 6, 3, 1, GridBagConstraints.HORIZONTAL);
+        root.add(controls, BorderLayout.NORTH);
+
+        var results = new JPanel(new BorderLayout(0, 8));
+        results.setOpaque(false);
+        var progress = new JPanel();
+        progress.setOpaque(false);
+        progress.setLayout(new BoxLayout(progress, BoxLayout.Y_AXIS));
+        status.setFont(status.getFont().deriveFont(Font.BOLD, 15f));
+        status.setForeground(INK);
+        counts.setForeground(MUTED);
+        overall.setStringPainted(true);
+        for (var component : List.of(status, counts, overall)) {
+            component.setAlignmentX(LEFT_ALIGNMENT);
+            progress.add(component);
+            progress.add(Box.createVerticalStrut(5));
+        }
+        results.add(progress, BorderLayout.NORTH);
+
+        tasks.setFillsViewportHeight(true);
+        tasks.setRowHeight(23);
+        tasks.getColumnModel().getColumn(0).setPreferredWidth(340);
+        tasks.getColumnModel().getColumn(3).setPreferredWidth(60);
+        history.setEditable(false);
+        history.setLineWrap(true);
+        history.setWrapStyleWord(true);
+        var split = new JSplitPane(JSplitPane.VERTICAL_SPLIT, section("Активные задания", tasks), section("Журнал событий", history));
+        split.setResizeWeight(.65);
+        split.setBorder(null);
+        results.add(split, BorderLayout.CENTER);
+        var footer = new JPanel(new FlowLayout(FlowLayout.TRAILING, 0, 0));
+        footer.setOpaque(false);
+        footer.add(report);
+        results.add(footer, BorderLayout.SOUTH);
+        root.add(results, BorderLayout.CENTER);
+        return root;
+    }
+
+    private static JPanel section(String title, JComponent content) {
+        var panel = new JPanel(new BorderLayout(0, 5));
+        panel.setOpaque(false);
+        var label = new JLabel(title);
+        label.setForeground(INK);
+        label.setFont(label.getFont().deriveFont(Font.BOLD));
+        panel.add(label, BorderLayout.NORTH);
+        panel.add(new JScrollPane(content), BorderLayout.CENTER);
+        return panel;
+    }
+
+    private static void row(JPanel parent, String text, JComponent field, JButton extra, int row) {
+        var label = new JLabel(text);
+        label.setLabelFor(field);
+        place(parent, label, 0, row, 1, 0, GridBagConstraints.NONE);
+        place(parent, field, 1, row, extra == null ? 2 : 1, 1, GridBagConstraints.HORIZONTAL);
+        if (extra != null) {
+            place(parent, extra, 2, row, 1, 0, GridBagConstraints.NONE);
+        }
+    }
+
+    private static void place(JPanel parent, Component component, int x, int y, int width, double weight, int fill) {
+        var layout = new GridBagConstraints();
+        layout.gridx = x;
+        layout.gridy = y;
+        layout.gridwidth = width;
+        layout.weightx = weight;
+        layout.fill = fill;
+        layout.anchor = GridBagConstraints.LINE_START;
+        layout.insets = new Insets(3, 0, y == 0 ? 9 : 3, 8);
+        parent.add(component, layout);
+    }
+
+    private void setupActions() {
+        watch(input, () -> changed(false));
+        watch(output, () -> changed(true));
+        watch(jobs, () -> changed(false));
+        images.addActionListener(event -> changed(false));
+        video.addActionListener(event -> changed(false));
+        quality.addChangeListener(event -> changed(false));
+        inputBrowse.addActionListener(event -> choose(input));
+        outputBrowse.addActionListener(event -> choose(output));
+        analyze.addActionListener(event -> analyze());
+        start.addActionListener(event -> start(false));
+        resume.addActionListener(event -> start(true));
+        stop.addActionListener(event -> stop());
+        pause.addActionListener(event -> pause());
+        report.addActionListener(event -> openReport());
+        addWindowListener(new WindowAdapter() {
+            @Override public void windowClosing(WindowEvent event) { close(); }
+        });
+    }
+
+    private static void watch(JTextField field, Runnable update) {
+        field.getDocument().addDocumentListener(new DocumentListener() {
+            @Override public void insertUpdate(DocumentEvent event) { update.run(); }
+            @Override public void removeUpdate(DocumentEvent event) { update.run(); }
+            @Override public void changedUpdate(DocumentEvent event) { update.run(); }
+        });
+    }
+
+    private void choose(JTextField field) {
+        var chooser = new JFileChooser();
+        chooser.setFileSelectionMode(JFileChooser.DIRECTORIES_ONLY);
+        chooser.setDialogTitle(field == input ? "Выберите входную папку" : "Выберите папку результата");
+        if (!field.getText().isBlank()) {
+            chooser.setSelectedFile(new java.io.File(field.getText()));
+        }
+        if (chooser.showOpenDialog(this) == JFileChooser.APPROVE_OPTION) {
+            field.setText(chooser.getSelectedFile().getAbsolutePath());
+        }
+    }
+
+    private void changed(boolean destinationChanged) {
+        if (restoring) {
+            return;
+        }
+        plan = null;
+        if (destinationChanged) {
+            generation++;
+            saved = null;
+            started = 0;
+            nextPoll = System.nanoTime() + 400_000_000;
+        }
+        if (saved == null) {
+            status.setText("Постройте план для выбранных настроек");
+            counts.setText(" ");
+            overall.setValue(0);
+        }
+        refreshControls();
+    }
+
+    private DesktopSettings settings() {
+        try {
+            quality.commitEdit();
+        } catch (java.text.ParseException ex) {
+            throw new IllegalArgumentException("Качество JPEG должно быть от 70 до 100.", ex);
+        }
+        return new DesktopSettings(input.getText(), output.getText(),
+                new CompressionSettings(images.getSelectedIndex() == 1 ? OptionalInt.empty() : OptionalInt.of((int) quality.getValue()),
+                        VideoQuality.values()[video.getSelectedIndex()]), DesktopSettings.parallelism(jobs.getText()));
+    }
+
+    private void analyze() {
+        try {
+            var chosen = settings();
+            Path source = chosen.inputPath();
+            Path destination = chosen.outputPath();
+            remember(chosen);
+            plan = null;
+            generation++;
+            phase = Phase.ANALYZING;
+            status.setText("Анализ архива");
+            overall.setIndeterminate(true);
+            refreshControls();
+            background(() -> new ArchivePlanner().analyze(source, destination, chosen.jobs(), scanner::set), result -> {
+                phase = Phase.IDLE;
+                scanner.set(null);
+                overall.setIndeterminate(false);
+                plan = new DesktopSettings.Prepared(chosen, result);
+                boolean fits = result.requiredBytes() <= result.usableBytes();
+                status.setText(fits ? "План готов" : "Недостаточно места для плана");
+                counts.setText(String.format("Файлов %d · Исключений %d · Исходный объём %s · Нужно %s · Свободно %s",
+                        result.files().size(), result.issues().size(), size(result.sourceBytes()), size(result.requiredBytes()),
+                        size(result.usableBytes())));
+                log("Анализ завершён. " + counts.getText());
+                refreshControls();
+            }, this::operationFailed);
+        } catch (IllegalArgumentException ex) {
+            showError(ex);
+        }
+    }
+
+    private void start(boolean continuing) {
+        try {
+            var chosen = settings();
+            var prepared = plan;
+            if (!continuing && (prepared == null || !prepared.matches(chosen))) {
+                changed(false);
+                return;
+            }
+            Path destination = chosen.outputPath();
+            remember(chosen);
+            generation++;
+            started = System.nanoTime();
+            phase = Phase.RUNNING;
+            engineStarted = false;
+            runOutput = destination;
+            plan = null;
+            active.clear();
+            events.clear();
+            var token = new CopyJob.Cancellation();
+            cancellation = token;
+            status.setText(continuing ? "Восстановление задания" : "Подготовка задания");
+            overall.setIndeterminate(true);
+            refreshControls();
+            var engine = new CopyJob(events::add);
+            background(() -> continuing ? engine.resume(destination, Optional.of(chosen.jobs()), token)
+                    : engine.start(prepared.archive(), chosen.compression(), chosen.jobs(), version, token),
+                    result -> finished(result), this::operationFailed);
+        } catch (IllegalArgumentException ex) {
+            showError(ex);
+        }
+    }
+
+    private void pause() {
+        boolean local = cancellation != null;
+        Path destination = local ? runOutput : saved.snapshot().output();
+        if (local) {
+            phase = Phase.PAUSING;
+        }
+        pausePending = true;
+        pause.setEnabled(false);
+        status.setText("Ожидание паузы");
+        background(() -> JobControl.pause(destination), result -> {
+            pausePending = false;
+            if (!local) {
+                saved = new JobControl.Saved(result, false);
+                display(result);
+            }
+            refreshControls();
+        }, error -> {
+            pausePending = false;
+            if (phase == Phase.PAUSING) {
+                phase = Phase.RUNNING;
+            }
+            showError(error);
+            refreshControls();
+        });
+    }
+
+    private void stop() {
+        if (cancellation != null) {
+            phase = Phase.STOPPING;
+            status.setText("Останавливается");
+            cancellation.stop();
+            refreshControls();
+        }
+    }
+
+    private void finished(JobJournal.Snapshot result) {
+        flushEvents();
+        generation++;
+        phase = Phase.IDLE;
+        cancellation = null;
+        runOutput = null;
+        active.clear();
+        saved = new JobControl.Saved(result, false);
+        display(result);
+        log(status.getText() + ". " + counts.getText());
+        refreshControls();
+        if (closing) {
+            disposeWindow();
+        }
+    }
+
+    private void operationFailed(Exception error) {
+        generation++;
+        phase = Phase.IDLE;
+        cancellation = null;
+        runOutput = null;
+        active.clear();
+        events.clear();
+        overall.setIndeterminate(false);
+        scanner.set(null);
+        status.setText("Операция завершилась с ошибкой");
+        if (closing) {
+            disposeWindow();
+        } else {
+            showError(error);
+            refreshControls();
+        }
+    }
+
+    private void refresh() {
+        flushEvents();
+        if (phase == Phase.ANALYZING) {
+            var scan = scanner.get();
+            if (scan != null) {
+                counts.setText("Папка " + (scan.folder() == null ? "." : scan.folder()) + " · Файлов " + scan.files() + " · " + size(scan.bytes()));
+            }
+        } else {
+            poll();
+        }
+    }
+
+    private void poll() {
+        long now = System.nanoTime();
+        if (reading || now < nextPoll || output.getText().isBlank() || phase == Phase.IDLE && plan != null) {
+            return;
+        }
+        Path destination;
+        try {
+            destination = runOutput != null ? runOutput : DesktopSettings.path(output.getText());
+        } catch (IllegalArgumentException ex) {
+            return;
+        }
+        long current = generation;
+        reading = true;
+        nextPoll = now + 500_000_000;
+        background(() -> JobControl.find(destination), result -> {
+            reading = false;
+            if (generation == current && result.isPresent()) {
+                var previous = saved;
+                saved = result.orElseThrow();
+                var snapshot = saved.snapshot();
+                if (previous == null || !previous.snapshot().jobId().equals(snapshot.jobId())) {
+                    if (phase == Phase.IDLE) {
+                        restore(DesktopSettings.restore(snapshot));
+                    }
+                }
+                display(snapshot);
+                refreshControls();
+            }
+        }, ignored -> reading = false);
+    }
+
+    private void flushEvents() {
+        for (JobEvent event; (event = events.poll()) != null; ) {
+            switch (event) {
+                case JobEvent.PlanReady ready -> log("В журнале " + ready.files() + " файлов · " + size(ready.sourceBytes()));
+                case JobEvent.Started running -> {
+                    engineStarted = true;
+                    log("Обработка началась");
+                    refreshControls();
+                }
+                case JobEvent.Progress progress -> active.compute(progress.taskId(), (id, was) ->
+                        new Active(progress, was == null ? System.nanoTime() : was.started()));
+                case JobEvent.Finished completed -> {
+                    active.remove(completed.taskId());
+                    if (completed.outcome().equals("failed")) {
+                        log("Ошибка · " + completed.relativePath() + " · " + completed.errorCode());
+                    }
+                }
+                case JobEvent.Pausing waiting -> log("Ожидание завершения активных заданий");
+            }
+        }
+        rows.setRowCount(0);
+        for (var entry : active.values()) {
+            var event = entry.event();
+            rows.addRow(new Object[]{event.relativePath(), stage(event.stage()), event.percent() > 0 ? event.percent() + "%" : "В работе",
+                    elapsed(System.nanoTime() - entry.started())});
+        }
+    }
+
+    private static String stage(String stage) {
+        return switch (stage) {
+            case "checking_source" -> "Чтение и проверка";
+            case "packing_zip" -> "Создание ZIP";
+            case "verified" -> "Публикация";
+            default -> stage;
+        };
+    }
+
+    private void display(JobJournal.Snapshot snapshot) {
+        String title = switch (phase) {
+            case PAUSING -> "Ожидание паузы";
+            case STOPPING -> "Останавливается";
+            default -> switch (snapshot.state()) {
+                case "completed" -> "Готово";
+                case "completed_with_exceptions" -> "Готово с исключениями";
+                case "paused" -> "Пауза подтверждена";
+                case "stopped" -> "Остановлено";
+                case "running", "pausing" -> saved.writerActive()
+                        ? pausePending || snapshot.state().equals("pausing") ? "Ожидание паузы" : "Обработка архива"
+                        : "Прерванное задание";
+                default -> "Сохранённое задание";
+            };
+        };
+        status.setText(title);
+        int percent = DesktopSettings.progress(snapshot.processedBytes(), snapshot.sourceBytes());
+        if (snapshot.state().equals("completed") && snapshot.sourceBytes() == 0) {
+            percent = 100;
+        }
+        overall.setIndeterminate(false);
+        overall.setValue(percent);
+        int done = snapshot.copied() + snapshot.archived() + snapshot.optimized();
+        if (snapshot.state().startsWith("completed")) {
+            counts.setText(String.format("Файлов %d из %d · Исключений %d · %s → %s · Экономия %s",
+                    done, snapshot.files(), snapshot.errors() + snapshot.issues(), size(snapshot.processedBytes()),
+                    size(snapshot.resultBytes()), size(snapshot.processedBytes() - snapshot.resultBytes())));
+        } else {
+            String duration = started == 0 ? "" : " · " + elapsed(System.nanoTime() - started);
+            counts.setText(String.format("Файлов %d из %d · Активных %d · В очереди %d · Исключений %d%s",
+                    done, snapshot.files(), snapshot.active(), snapshot.queued(), snapshot.errors() + snapshot.issues(), duration));
+        }
+    }
+
+    private void refreshControls() {
+        boolean idle = phase == Phase.IDLE;
+        boolean external = idle && saved != null && saved.writerActive();
+        boolean editable = idle && !external;
+        for (var component : List.of(output, outputBrowse, jobs)) {
+            component.setEnabled(editable);
+        }
+        for (var component : List.of(input, inputBrowse, images, video)) {
+            component.setEnabled(editable && saved == null);
+        }
+        quality.setEnabled(editable && saved == null && images.getSelectedIndex() == 0);
+        notice.setText(images.getSelectedIndex() == 0 || video.getSelectedIndex() != 0
+                ? "Профили с потерями ждут приёмки. Сейчас JPEG оптимизируется без потерь, видео копируется." : " ");
+        analyze.setEnabled(editable && saved == null && !input.getText().isBlank() && !output.getText().isBlank());
+        start.setEnabled(editable && saved == null && plan != null && plan.archive().requiredBytes() <= plan.archive().usableBytes());
+        pause.setEnabled(!pausePending && (external || phase == Phase.RUNNING && engineStarted));
+        stop.setEnabled(phase == Phase.RUNNING || phase == Phase.PAUSING);
+        resume.setEnabled(editable && saved != null && !saved.snapshot().state().startsWith("completed"));
+        report.setEnabled(saved != null && saved.snapshot().report().isPresent());
+    }
+
+    private void openReport() {
+        if (saved != null) {
+            saved.snapshot().report().ifPresent(path -> background(() -> {
+                Desktop.getDesktop().open(path.toFile());
+                return null;
+            }, ignored -> {}, this::showError));
+        }
+    }
+
+    private DesktopSettings load() {
+        try {
+            int stored = preferences.getInt("jpeg", 80);
+            return new DesktopSettings(preferences.get("input", ""), preferences.get("output", ""),
+                    new CompressionSettings(stored == 0 ? OptionalInt.empty() : OptionalInt.of(stored),
+                            VideoQuality.valueOf(preferences.get("video", VideoQuality.HIGH.name()))),
+                    DesktopSettings.parallelism(preferences.get("jobs", AUTO)));
+        } catch (IllegalArgumentException ex) {
+            return DesktopSettings.DEFAULT;
+        }
+    }
+
+    private void restore(DesktopSettings settings) {
+        restoring = true;
+        try {
+            input.setText(settings.input());
+            output.setText(settings.output());
+            images.setSelectedIndex(settings.compression().jpegQuality().isPresent() ? 0 : 1);
+            quality.setValue(settings.compression().jpegQuality().orElse(80));
+            video.setSelectedIndex(settings.compression().videoQuality().ordinal());
+            jobs.setText(settings.jobs().limit().isPresent() ? Integer.toString(settings.jobs().limit().getAsInt()) : AUTO);
+        } finally {
+            restoring = false;
+        }
+    }
+
+    private void remember(DesktopSettings settings) {
+        try {
+            preferences.put("input", settings.input());
+            preferences.put("output", settings.output());
+            preferences.putInt("jpeg", settings.compression().jpegQuality().orElse(0));
+            preferences.put("video", settings.compression().videoQuality().name());
+            preferences.put("jobs", settings.jobs().limit().isPresent() ? Integer.toString(settings.jobs().limit().getAsInt()) : AUTO);
+        } catch (IllegalArgumentException | SecurityException ex) {
+            log("Не удалось сохранить предпочтения.");
+        }
+    }
+
+    private void close() {
+        if (cancellation != null) {
+            if (JOptionPane.showConfirmDialog(this, "Остановить задание и закрыть окно?", "Задание выполняется",
+                    JOptionPane.YES_NO_OPTION) == JOptionPane.YES_OPTION) {
+                closing = true;
+                stop();
+            }
+        } else {
+            try {
+                remember(settings());
+            } catch (IllegalArgumentException ignored) {
+                // Keep the most recent valid preferences.
+            }
+            disposeWindow();
+        }
+    }
+
+    private void disposeWindow() {
+        timer.stop();
+        workers.shutdown();
+        dispose();
+    }
+
+    private void showError(Exception error) {
+        String message = error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage();
+        log("Ошибка · " + message);
+        JOptionPane.showMessageDialog(this, message, "ArchiveCompress", JOptionPane.ERROR_MESSAGE);
+    }
+
+    private void log(String message) {
+        history.append(LocalTime.now().format(CLOCK) + "  " + message + System.lineSeparator());
+        if (history.getLineCount() > 160) {
+            try {
+                history.replaceRange("", 0, history.getLineStartOffset(40));
+            } catch (javax.swing.text.BadLocationException ex) {
+                throw new IllegalStateException(ex);
+            }
+        }
+        history.setCaretPosition(history.getDocument().getLength());
+    }
+
+    private static String size(long bytes) {
+        return bytes < 1024 * 1024 ? String.format("%.1f КиБ", bytes / 1024.0)
+                : bytes < 1024L * 1024 * 1024 ? String.format("%.1f МиБ", bytes / (1024.0 * 1024))
+                : String.format("%.2f ГиБ", bytes / (1024.0 * 1024 * 1024));
+    }
+
+    private static String elapsed(long nanos) {
+        var time = Duration.ofNanos(nanos);
+        return String.format(Locale.ROOT, "%02d:%02d:%02d", time.toHours(), time.toMinutesPart(), time.toSecondsPart());
+    }
+
+    private <T> void background(java.util.concurrent.Callable<T> operation, Consumer<T> success, Consumer<Exception> failure) {
+        workers.submit(() -> {
+            try {
+                T result = operation.call();
+                EventQueue.invokeLater(() -> { if (isDisplayable()) success.accept(result); });
+            } catch (Exception ex) {
+                EventQueue.invokeLater(() -> { if (isDisplayable()) failure.accept(ex); });
+            }
+        });
+    }
+}

@@ -1,0 +1,56 @@
+package archivecompressor.ui;
+
+import archivecompressor.engine.ArchivePlan;
+import archivecompressor.engine.CompressionSettings;
+import archivecompressor.engine.JobJournal;
+import archivecompressor.engine.Parallelism;
+
+import java.nio.file.Path;
+import java.util.OptionalInt;
+
+record DesktopSettings(String input, String output, CompressionSettings compression, Parallelism jobs) {
+    static final DesktopSettings DEFAULT = new DesktopSettings("", "", CompressionSettings.DEFAULT, Parallelism.AUTO);
+
+    record Prepared(DesktopSettings settings, ArchivePlan archive) {
+        boolean matches(DesktopSettings current) {
+            return settings.equals(current);
+        }
+    }
+
+    static DesktopSettings restore(JobJournal.Snapshot job) {
+        return new DesktopSettings(job.input().toString(), job.output().toString(), job.compression(), job.jobs());
+    }
+
+    Path inputPath() {
+        return path(input);
+    }
+
+    Path outputPath() {
+        return path(output);
+    }
+
+    static Path path(String text) {
+        if (text.isBlank()) {
+            throw new IllegalArgumentException("Укажите обе папки.");
+        }
+        return Path.of(text.strip()).toAbsolutePath().normalize();
+    }
+
+    static Parallelism parallelism(String text) {
+        if (text.isBlank() || text.strip().equalsIgnoreCase("Авто")) {
+            return Parallelism.AUTO;
+        }
+        try {
+            return new Parallelism(OptionalInt.of(Integer.parseInt(text.strip())));
+        } catch (IllegalArgumentException ex) {
+            throw new IllegalArgumentException("Укажите число заданий больше нуля или «Авто».", ex);
+        }
+    }
+
+    static int progress(long done, long total) {
+        if (total <= 0) {
+            return 0;
+        }
+        return (int) Math.min(100, Math.max(0, done * 100.0 / total));
+    }
+}

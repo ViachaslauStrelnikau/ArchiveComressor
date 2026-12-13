@@ -16,12 +16,19 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.TreeSet;
+import java.util.function.Consumer;
 
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 import static java.nio.file.StandardOpenOption.READ;
 
 public final class ArchivePlanner {
+    public record Scan(Path folder, int files, long bytes) {}
+
     public ArchivePlan analyze(Path input, Path output, Parallelism jobs) throws IOException {
+        return analyze(input, output, jobs, ignored -> {});
+    }
+
+    public ArchivePlan analyze(Path input, Path output, Parallelism jobs, Consumer<Scan> progress) throws IOException {
         ArchivePaths paths = ArchivePaths.resolve(input, output);
         Path volumePath = paths.output();
         while (volumePath != null && !Files.exists(volumePath, NOFOLLOW_LINKS)) {
@@ -34,10 +41,16 @@ public final class ArchivePlanner {
         var directories = new ArrayList<Path>();
         var issues = new ArrayList<Issue>();
         var pending = new ArrayDeque<Child>();
+        long bytes = 0;
+        long updated = System.nanoTime() - 250_000_000;
         addChildren(paths.input(), false, pending);
         while (!pending.isEmpty()) {
             Child child = pending.pop();
             Path relative = paths.input().relativize(child.path());
+            if (System.nanoTime() - updated >= 250_000_000) {
+                progress.accept(new Scan(relative.getParent(), files.size(), bytes));
+                updated = System.nanoTime();
+            }
             try {
                 var attributes = Files.readAttributes(child.path(), BasicFileAttributes.class, NOFOLLOW_LINKS);
                 if (attributes.isSymbolicLink() || attributes.isOther()) {
@@ -59,13 +72,13 @@ public final class ArchivePlanner {
                     try (var ignored = Files.newByteChannel(child.path(), READ, NOFOLLOW_LINKS)) {
                         files.add(new FileTask(relative, relative, attributes.size(), attributes.lastModifiedTime(),
                                 Category.from(relative.getFileName())));
+                        bytes = Math.addExact(bytes, attributes.size());
                     }
                 }
             } catch (IOException ex) {
                 issues.add(new Issue(relative, Reason.UNREADABLE));
             }
         }
-        long bytes = files.stream().mapToLong(FileTask::size).reduce(0, Math::addExact);
         int auto = Math.max(1, Runtime.getRuntime().availableProcessors() - 1);
         long peak = files.stream().map(FileTask::size).sorted(Comparator.reverseOrder())
                 .limit(jobs.limit().orElse(auto)).reduce(0L, Math::addExact);
