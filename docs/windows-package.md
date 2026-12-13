@@ -30,6 +30,6 @@ Workflow `Release Windows EXE` запускается после изменен�
 
 ## Перед поставкой
 
-Автоматическая сборка включает уведомления поставщиков, ссылки на точные выпуски и архив исходников 7-Zip. Сжатие с потерями проходит отдельную приёмку перед включением. [7-Zip](https://www.7-zip.org/license.txt) · [libjpeg-turbo 3.2.1](https://github.com/libjpeg-turbo/libjpeg-turbo/blob/3.2.1/LICENSE.md) · [Oxipng 10.2.1](https://github.com/oxipng/oxipng/blob/v10.2.1/LICENSE)
+Автоматическая сборка включает уведомления поставщиков, ссылки на точные выпуски и архив исходников 7-Zip. Для режима JPEG 80 в EXE входят Jpegli из libjxl 0.11.2 и SSIMULACRA2 из libjxl 0.13.0. [7-Zip](https://www.7-zip.org/license.txt) · [libjpeg-turbo 3.2.1](https://github.com/libjpeg-turbo/libjpeg-turbo/blob/3.2.1/LICENSE.md) · [Oxipng 10.2.1](https://github.com/oxipng/oxipng/blob/v10.2.1/LICENSE) · [libjxl 0.11.2](https://github.com/libjxl/libjxl/releases/tag/v0.11.2) · [libjxl 0.13.0](https://github.com/libjxl/libjxl/releases/tag/v0.13.0)
 
-Приёмка на целевых Windows 10/11 включает Проводник и установленный Total Commander, открытие отдельного документа из ZIP, выборочное и полное извлечение и прогон смешанного архива объёмом 50–100 ГБ. Профили с потерями ждут отдельной приёмки JPEG и воспроизведения HEVC. [План приёмки](implementation-plan.md)
+Приёмка на целевых Windows 10/11 включает Проводник и установленный Total Commander, открытие отдельного документа из ZIP, выборочное и полное извлечение и прогон смешанного архива объёмом 50–100 ГБ. Для HEVC требуется проверка воспроизведения. [План приёмки](implementation-plan.md)

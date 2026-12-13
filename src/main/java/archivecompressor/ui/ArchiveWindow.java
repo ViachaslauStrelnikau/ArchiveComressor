@@ -602,7 +602,7 @@ final class ArchiveWindow extends JFrame {
         }
         quality.setEnabled(editable && saved == null && images.getSelectedIndex() == 0);
         notice.setText(images.getSelectedIndex() == 0 || video.getSelectedIndex() != 0
-                ? "Профили с потерями ждут приёмки. Сейчас JPEG оптимизируется без потерь, видео копируется." : " ");
+                ? "Качество JPEG 80 использует Jpegli с проверкой качества. Видео копируется." : " ");
         analyze.setEnabled(editable && saved == null && !input.getText().isBlank() && !output.getText().isBlank());
         start.setEnabled(editable && saved == null && plan != null && plan.archive().requiredBytes() <= plan.archive().usableBytes());
         boolean waitingForPause = pausePending || saved != null && saved.writerActive() && saved.snapshot().pauseRequested();

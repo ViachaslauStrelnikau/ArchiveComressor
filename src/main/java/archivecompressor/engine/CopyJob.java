@@ -1,13 +1,16 @@
 package archivecompressor.engine;
 
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
@@ -142,7 +145,8 @@ public final class CopyJob {
                     .run(stored.tools().get(NativeTools.Tool.SEVEN_ZIP.key), jobs, cancellation);
             if (pending == null) {
                 pending = drain(journal, roots, stage, jobs, cancellation, stored.jobId(),
-                        LosslessImage.configured(stored.tools()), stored.compression().jpegQuality().isPresent());
+                        LosslessImage.configured(stored.tools()), NativeTools.jpegProfile(stored.tools()),
+                        stored.compression().jpegQuality());
             }
             var latest = JobJournal.read(workspace);
             JobReport.write(workspace, connection, stored.engineVersion());
@@ -184,9 +188,10 @@ public final class CopyJob {
     }
 
     private String drain(JournalTasks journal, ArchivePaths roots, Path stage, Parallelism jobs, Cancellation cancellation,
-                         String jobId, LosslessImage images, boolean jpegQualityRequested)
+                         String jobId, LosslessImage images, JpegCalibration jpegProfile, OptionalInt jpegQuality)
             throws IOException, SQLException {
         int limit = jobs.workers(4L * 1024 * 1024);
+        var imageSlots = new Semaphore(jobs.workers(320L * 1024 * 1024));
         int active = 0;
         long reserved = 0;
         boolean pausing = false;
@@ -212,9 +217,13 @@ public final class CopyJob {
                     journal.update(task, "staging", null, null);
                     var claimed = new JournalTasks.Task(task.ordinal(), task.file(), "staging", null);
                     events.accept(new JobEvent.Progress(jobId, task.ordinal(), task.file().relativePath(), "checking_source", 0));
-                    boolean optimize = images.available(task.file().category()) && task.file().size() <= available / 3;
+                    boolean useJpegProfile = jpegProfile != null && jpegQuality.orElse(0) == JpegCalibration.QUALITY
+                            && task.file().category() == ArchivePlan.Category.JPEG;
+                    boolean optimize = (useJpegProfile || images.available(task.file().category()))
+                            && task.file().size() <= available / 3;
                     long stagedBytes = optimize ? task.file().size() * 3 : task.file().size();
-                    results.submit(() -> prepare(roots, stage, claimed, images, optimize, jpegQualityRequested, stagedBytes, jobId));
+                    results.submit(() -> prepare(roots, stage, claimed, images, optimize, useJpegProfile ? jpegProfile : null,
+                            jpegQuality, imageSlots, stagedBytes, jobId));
                     active++;
                     reserved += stagedBytes;
                 }
@@ -283,7 +292,8 @@ public final class CopyJob {
     }
 
     private Staging prepare(ArchivePaths roots, Path stage, JournalTasks.Task task, LosslessImage images,
-                            boolean optimize, boolean jpegQualityRequested, long reservedBytes, String jobId) {
+                            boolean optimize, JpegCalibration jpegProfile, OptionalInt jpegQuality,
+                            Semaphore imageSlots, long reservedBytes, String jobId) {
         Path temporary = part(stage, task);
         try {
             VerifiedCopy.requireDirectory(stage);
@@ -297,18 +307,52 @@ public final class CopyJob {
             if (jpeg || task.file().category() == ArchivePlan.Category.PNG) {
                 if (optimize) {
                     try {
+                        imageSlots.acquire();
+                    } catch (InterruptedException ex) {
+                        Thread.currentThread().interrupt();
+                        throw new InterruptedIOException("Обработка изображения прервана.");
+                    }
+                    try {
                         events.accept(new JobEvent.Progress(jobId, task.ordinal(), task.file().relativePath(), "optimizing_image", 0));
-                        var result = images.prepare(roots.input(), task.file(), temporary, jpeg);
-                        return new Staging(task, result.hash(), result.bytes(), reservedBytes, true,
-                                jpeg && jpegQualityRequested ? "jpeg_quality_uncalibrated" : null, null);
-                    } catch (java.io.InterruptedIOException ex) {
-                        throw ex;
-                    } catch (IOException ex) {
-                        note = ex instanceof VerifiedCopy.CopyFailure ? errorCode(ex) : "image_io_error";
-                        removePart(temporary);
+                        LosslessImage.Result lossless = null;
+                        if (images.available(task.file().category())) {
+                            try {
+                                lossless = images.prepare(roots.input(), task.file(), temporary, jpeg);
+                            } catch (InterruptedIOException ex) {
+                                throw ex;
+                            } catch (IOException ex) {
+                                note = ex instanceof VerifiedCopy.CopyFailure ? errorCode(ex) : "image_io_error";
+                                removePart(temporary);
+                            }
+                        }
+                        if (jpeg && jpegQuality.isPresent()) {
+                            note = jpegQuality.getAsInt() == JpegCalibration.QUALITY
+                                    ? "jpeg_profile_unavailable" : "jpeg_quality_uncalibrated";
+                            if (jpegProfile != null) {
+                                try {
+                                    var result = jpegProfile.prepare(roots.input(), task.file(), temporary,
+                                            lossless == null ? task.file().size() : lossless.bytes());
+                                    if (result.isPresent()) {
+                                        return new Staging(task, result.get().hash(), result.get().bytes(), reservedBytes, true,
+                                                "jpegli_verified", null);
+                                    }
+                                    note = "jpeg_quality_rejected";
+                                } catch (InterruptedIOException ex) {
+                                    throw ex;
+                                } catch (IOException ex) {
+                                    note = ex instanceof VerifiedCopy.CopyFailure ? errorCode(ex) : "jpeg_profile_failed";
+                                }
+                            }
+                        }
+                        if (lossless != null) {
+                            return new Staging(task, lossless.hash(), lossless.bytes(), reservedBytes, true, note, null);
+                        }
+                    } finally {
+                        imageSlots.release();
                     }
                 } else {
-                    note = images.available(task.file().category()) ? "image_insufficient_temporary_space" : "image_tool_unavailable";
+                    note = jpegProfile != null || images.available(task.file().category())
+                            ? "image_insufficient_temporary_space" : "image_tool_unavailable";
                 }
             }
             return new Staging(task, stager.stage(roots.input(), task.file(), temporary, taskProgress(jobId, task)), task.file().size(),

@@ -28,13 +28,13 @@ $toolFiles = @()
 $licenseFolder = $null
 if ($ToolsDirectory) {
     $tools = (Resolve-Path -LiteralPath $ToolsDirectory).Path
-    foreach ($required in '7z.exe', '7z.dll', 'jpegtran.exe', 'oxipng.exe') {
+    foreach ($required in '7z.exe', '7z.dll', 'jpegtran.exe', 'oxipng.exe', 'cjpegli.exe', 'ssimulacra2.exe') {
         if (-not (Test-Path -LiteralPath (Join-Path $tools $required) -PathType Leaf)) {
             throw "Missing native tool $required."
         }
     }
     $toolFiles = Get-ChildItem -LiteralPath $tools -File | Where-Object {
-        $_.Name -in '7z.exe', '7z.dll', 'jpegtran.exe', 'oxipng.exe' -or
+        $_.Name -in '7z.exe', '7z.dll', 'jpegtran.exe', 'oxipng.exe', 'cjpegli.exe', 'ssimulacra2.exe' -or
         $_.Name -like 'jpeg*.dll' -or $_.Name -like 'turbojpeg*.dll'
     }
     $licenseFolder = Join-Path $tools 'licenses'

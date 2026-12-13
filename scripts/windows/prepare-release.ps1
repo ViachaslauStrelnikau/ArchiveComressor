@@ -15,8 +15,12 @@ if (-not $DownloadCache) {
 }
 $cache = [IO.Directory]::CreateDirectory([IO.Path]::GetFullPath($DownloadCache)).FullName
 
-function Get-PinnedPackage([string] $Repository, [string] $Tag, [string] $Name, [string] $Sha256) {
-    $file = Join-Path $cache $name
+function Get-PinnedPackage([string] $Repository, [string] $Tag, [string] $Name, [string] $Sha256, [string] $CacheFolder) {
+    $folder = $cache
+    if ($CacheFolder) {
+        $folder = [IO.Directory]::CreateDirectory((Join-Path $cache $CacheFolder)).FullName
+    }
+    $file = Join-Path $folder $Name
     if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
         $download = "$file.$([Guid]::NewGuid().ToString('N')).partial"
         try {
@@ -47,6 +51,8 @@ $sevenZipPackage = Get-PinnedPackage 'ip7z/7zip' '25.01' '7z2501-x64.exe' '78afa
 $sevenZipSource = Get-PinnedPackage 'ip7z/7zip' '25.01' '7z2501-src.7z' '2aed39b8f1238464475e9de7dda169a5e873a1dc8bbf4f664b943eaba5620181'
 $jpeg = Get-PinnedPackage 'libjpeg-turbo/libjpeg-turbo' '3.2.1' 'libjpeg-turbo-3.2.1-vc-x64.exe' '1f05bc3ed1585e6b12a8b0c24c8c5f07b1f6d90d01b4b709b331bedc9d6e5838'
 $png = Get-PinnedPackage 'oxipng/oxipng' 'v10.2.1' 'oxipng-10.2.1-x86_64-pc-windows-msvc.zip' '7e940f83ee46874b73f53031f96a15834cb70b220af27391fb06fe7b4dd798e1'
+$jpegli = Get-PinnedPackage 'libjxl/libjxl' 'v0.11.2' 'jxl-x64-windows-static.zip' '97dc815bdd99ba243d8502050357342cf649251a5df069f8c3daee6828cbe0ce' 'libjxl-0.11.2'
+$metric = Get-PinnedPackage 'libjxl/libjxl' 'v0.13.0' 'jxl-x64-windows-static.zip' 'e394519c05ea9e5b83947f89b40afbf1ea7c631a608406c5de945a4c5bdcdcb7' 'libjxl-0.13.0'
 
 $assets = Join-Path $work ('verified-' + [Guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Path $assets
@@ -81,6 +87,18 @@ Expand-ReleaseFiles $png $pngFiles @("$pngFolder\oxipng.exe", "$pngFolder\LICENS
 Copy-Item -LiteralPath (Join-Path $pngFiles "$pngFolder/oxipng.exe") -Destination $tools
 Copy-Item -LiteralPath (Join-Path $pngFiles "$pngFolder/LICENSE.txt") -Destination $pngLicenses
 
+$jpegliFiles = Join-Path $assets 'jpegli'
+$metricFiles = Join-Path $assets 'ssimulacra2'
+Expand-ReleaseFiles $jpegli $jpegliFiles @('bin\cjpegli.exe', 'bin\LICENSE.*')
+Expand-ReleaseFiles $metric $metricFiles @('x64-windows-static\bin\ssimulacra2.exe', 'x64-windows-static\licenses\*')
+Copy-Item -LiteralPath (Join-Path $jpegliFiles 'bin/cjpegli.exe') -Destination $tools
+Copy-Item -LiteralPath (Join-Path $metricFiles 'x64-windows-static/bin/ssimulacra2.exe') -Destination $tools
+foreach ($directory in @('Jpegli', 'SSIMULACRA2')) {
+    $null = [IO.Directory]::CreateDirectory((Join-Path $licenseRoot $directory))
+}
+Copy-Item -Path (Join-Path $jpegliFiles 'bin/LICENSE.*') -Destination (Join-Path $licenseRoot 'Jpegli')
+Copy-Item -Path (Join-Path $metricFiles 'x64-windows-static/licenses/*') -Destination (Join-Path $licenseRoot 'SSIMULACRA2')
+
 @'
 Source releases used for ArchiveCompress
 Temurin 25.0.5.1+2: https://github.com/adoptium/temurin25-binaries/releases/tag/jdk-25.0.5.1%2B2
@@ -88,6 +106,8 @@ LZMA SDK 26.06: https://www.7-zip.org/sdk.html
 7-Zip 25.01: https://github.com/ip7z/7zip/releases/tag/25.01
 libjpeg-turbo 3.2.1: https://github.com/libjpeg-turbo/libjpeg-turbo/releases/tag/3.2.1
 Oxipng 10.2.1: https://github.com/oxipng/oxipng/releases/tag/v10.2.1
+Jpegli from libjxl 0.11.2: https://github.com/libjxl/libjxl/releases/tag/v0.11.2
+SSIMULACRA2 from libjxl 0.13.0: https://github.com/libjxl/libjxl/releases/tag/v0.13.0
 SQLite JDBC 3.55.0.0: https://github.com/xerial/sqlite-jdbc/releases/tag/3.55.0.0
 '@ | Set-Content -LiteralPath (Join-Path $licenseRoot 'SOURCES.txt') -Encoding ascii
 

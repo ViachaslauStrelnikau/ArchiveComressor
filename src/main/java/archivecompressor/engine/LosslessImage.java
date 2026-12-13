@@ -177,7 +177,7 @@ final class LosslessImage {
             reader.addIIOReadWarningListener((source, warning) -> warnings.add(warning));
             int width = reader.getWidth(0);
             int height = reader.getHeight(0);
-            long maximumPixels = Math.min(32_000_000, Runtime.getRuntime().maxMemory() / 64);
+            long maximumPixels = Math.min(40_000_000, Runtime.getRuntime().maxMemory() / 64);
             if (width <= 0 || height <= 0 || (long) width * height > maximumPixels || width > 100_000) {
                 throw new VerifiedCopy.CopyFailure("image_decoding_limit", path);
             }

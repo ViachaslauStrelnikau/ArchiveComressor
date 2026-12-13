@@ -1,6 +1,8 @@
 package archivecompressor.engine;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 import javax.imageio.ImageIO;
@@ -18,6 +20,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class JpegCalibrationTest {
     @TempDir
     Path temporary;
+
+    @Test
+    @EnabledOnOs(OS.WINDOWS)
+    void longNativeWorkingPathFallsBackOutsideTheSourceTree() throws Exception {
+        Path systemTemp = Path.of(System.getProperty("java.io.tmpdir")).toRealPath();
+        Path longStage = temporary.resolve("x".repeat(200));
+        Path input = Files.createDirectory(temporary.resolve("Входные фото")).toRealPath();
+        assertEquals(systemTemp, JpegCalibration.scratchRoot(input, longStage));
+        assertThrows(VerifiedCopy.CopyFailure.class, () -> JpegCalibration.scratchRoot(systemTemp, longStage));
+    }
 
     @Test
     void requiresBothThresholdsAndRejectsInvalidScores() {

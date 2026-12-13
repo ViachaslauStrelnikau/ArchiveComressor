@@ -64,7 +64,8 @@ jobs:
           $result = & $console run --input $inputs --output $output --format json | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0 -or $result.outcome -ne 'completed' -or $result.archived -ne 1 -or
               $result.tools.'7z' -notlike '7-Zip 25.01*' -or $result.tools.jpegtran -notlike '*3.2.1*' -or
-              $result.tools.oxipng -notlike 'oxipng 10.2.1*') {
+              $result.tools.oxipng -notlike 'oxipng 10.2.1*' -or
+              $result.tools.cjpegli -ne 'Jpegli 0.11.2' -or $result.tools.ssimulacra2 -ne 'SSIMULACRA2 0.13.0') {
               throw 'Packaged runtime or native tools failed.'
           }
           $restored = Join-Path $work 'Restored'

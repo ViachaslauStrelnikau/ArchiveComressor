@@ -15,7 +15,9 @@ final class NativeTools {
     enum Tool {
         SEVEN_ZIP("7z", "7z.exe", List.of("i"), "7-zip"),
         JPEGTRAN("jpegtran", "jpegtran.exe", List.of("-version"), "libjpeg"),
-        OXIPNG("oxipng", "oxipng.exe", List.of("--version"), "oxipng");
+        OXIPNG("oxipng", "oxipng.exe", List.of("--version"), "oxipng"),
+        CJPEGLI("cjpegli", "cjpegli.exe", List.of(), "Jpegli 0.11.2"),
+        SSIMULACRA2("ssimulacra2", "ssimulacra2.exe", List.of(), "SSIMULACRA2 0.13.0");
 
         final String key;
         final String executable;
@@ -49,6 +51,9 @@ final class NativeTools {
 
     static String probe(Path root, Tool tool) throws InterruptedIOException {
         try {
+            if (tool == Tool.CJPEGLI || tool == Tool.SSIMULACRA2) {
+                return JpegCalibration.matches(root.resolve(tool.executable), tool == Tool.CJPEGLI) ? tool.marker : UNAVAILABLE;
+            }
             var result = ToolProcess.run(root.resolve(tool.executable), tool.probe, root, Duration.ofSeconds(5));
             String output = result.stdout().text() + "\n" + result.stderr().text();
             if (result.exitCode() == 0 && (tool != Tool.SEVEN_ZIP || supportsZip(output))) {
@@ -62,6 +67,21 @@ final class NativeTools {
             return UNAVAILABLE;
         }
         return UNAVAILABLE;
+    }
+
+    static JpegCalibration jpegProfile(Map<String, String> versions) throws InterruptedIOException {
+        if (!Tool.CJPEGLI.marker.equals(versions.get(Tool.CJPEGLI.key))
+                || !Tool.SSIMULACRA2.marker.equals(versions.get(Tool.SSIMULACRA2.key))) {
+            return null;
+        }
+        Path directory = configuredDirectory();
+        try {
+            return JpegCalibration.open(directory.resolve(Tool.CJPEGLI.executable), directory.resolve(Tool.SSIMULACRA2.executable));
+        } catch (InterruptedIOException ex) {
+            throw ex;
+        } catch (IOException ex) {
+            return null;
+        }
     }
 
     private static boolean supportsZip(String output) {

@@ -4,6 +4,7 @@ import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.io.InterruptedIOException;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -11,7 +12,13 @@ import java.util.List;
 import java.util.Optional;
 import java.util.regex.Pattern;
 
+import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
+import static java.nio.file.StandardCopyOption.ATOMIC_MOVE;
+import static java.nio.file.StandardCopyOption.REPLACE_EXISTING;
+import static java.nio.file.StandardOpenOption.WRITE;
+
 final class JpegCalibration {
+    static final int QUALITY = 80;
     private static final List<Integer> QUALITIES = List.of(80, 82, 84);
     private static final double SCORE_FLOOR = 79.15;
     private static final String ENCODER_SHA256 = "f89af03898d066662e1715a4491ff2c81403f776cc88359020e5f7a1ea9f64c7";
@@ -30,15 +37,72 @@ final class JpegCalibration {
     }
 
     static JpegCalibration open(Path encoder, Path metric) throws IOException {
-        if (!encoder.isAbsolute() || !metric.isAbsolute() || !VerifiedCopy.hash(encoder).equals(ENCODER_SHA256)
-                || !VerifiedCopy.hash(metric).equals(METRIC_SHA256)) {
+        if (!matches(encoder, true) || !matches(metric, false)) {
             throw new IOException("Сборки кодировщика и метрики отличаются от калибровочных.");
         }
         return new JpegCalibration(encoder, metric);
     }
 
+    static boolean matches(Path executable, boolean encoder) throws IOException {
+        return executable.isAbsolute() && VerifiedCopy.hash(executable).equals(encoder ? ENCODER_SHA256 : METRIC_SHA256);
+    }
+
     Optional<Measured> measure(Path copy, Path work) throws IOException {
-        // The calibration has no access to the job's publication path.
+        return measure(copy, work, Long.MAX_VALUE, null);
+    }
+
+    Optional<LosslessImage.Result> prepare(Path input, ArchivePlan.FileTask file, Path temporary, long smallerThan)
+            throws IOException {
+        Path work = Files.createTempDirectory(scratchRoot(input, temporary.getParent()), "jpeg-input-");
+        Path verified = work.resolve("input.jpg");
+        Path chosen = work.resolve("best.jpg");
+        Path staged = LosslessImage.candidatePath(temporary);
+        try {
+            CandidateFile candidate;
+            try {
+                String sourceHash = VerifiedCopy.stage(input, file, verified);
+                var measured = measure(verified, work, smallerThan, chosen);
+                if (measured.isEmpty()) {
+                    return Optional.empty();
+                }
+                if (!sourceHash.equals(VerifiedCopy.sourceHash(input, file))) {
+                    throw new VerifiedCopy.CopyFailure("source_changed", input.resolve(file.relativePath()));
+                }
+                Files.copy(chosen, staged);
+                Files.setLastModifiedTime(staged, file.modified());
+                try (var stored = FileChannel.open(staged, WRITE, NOFOLLOW_LINKS)) {
+                    stored.force(true);
+                }
+                candidate = CandidateFile.inspect(staged);
+                if (candidate.bytes() != measured.get().bytes() || !candidate.sha256().equals(VerifiedCopy.hash(chosen))) {
+                    throw new VerifiedCopy.CopyFailure("candidate_changed", staged);
+                }
+            } finally {
+                Files.deleteIfExists(chosen);
+                Files.deleteIfExists(verified);
+                Files.delete(work);
+            }
+            Files.move(staged, temporary, ATOMIC_MOVE, REPLACE_EXISTING);
+            return Optional.of(new LosslessImage.Result(candidate.sha256(), candidate.bytes()));
+        } finally {
+            Files.deleteIfExists(staged);
+        }
+    }
+
+    static Path scratchRoot(Path input, Path stage) throws IOException {
+        // CreateProcess on Windows rejects a working directory longer than MAX_PATH.
+        if (!System.getProperty("os.name").startsWith("Windows") || stage.toString().length() <= 190) {
+            return stage;
+        }
+        Path systemTemp = Path.of(System.getProperty("java.io.tmpdir")).toRealPath();
+        if (systemTemp.startsWith(input) || systemTemp.toString().length() > 190) {
+            throw new VerifiedCopy.CopyFailure("jpeg_scratch_unavailable", stage);
+        }
+        return systemTemp;
+    }
+
+    private Optional<Measured> measure(Path copy, Path work, long smallerThan, Path chosen)
+            throws IOException {
         List<String> metadata = ImageMetadata.jpeg(copy);
         var sourceHeader = JpegMarkers.source(copy);
         if (!sourceHeader.color()) {
@@ -69,7 +133,7 @@ final class JpegCalibration {
                 try {
                     JpegMarkers.restore(sourceHeader, encoded, candidate);
                     long bytes = Files.size(candidate);
-                    if (!smallEnough(sourceBytes, bytes) || best != null && bytes >= best.bytes()
+                    if (!smallEnough(sourceBytes, bytes) || bytes >= (best == null ? smallerThan : best.bytes())
                             || !metadata.equals(ImageMetadata.jpeg(candidate))) {
                         continue;
                     }
@@ -84,6 +148,9 @@ final class JpegCalibration {
                     }
                     double score = parseScore(comparison.stdout().text());
                     if (acceptable(sourceBytes, bytes, score)) {
+                        if (chosen != null) {
+                            Files.move(candidate, chosen, REPLACE_EXISTING);
+                        }
                         best = new Measured(quality, bytes, score);
                     }
                 } finally {
