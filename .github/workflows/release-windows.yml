@@ -56,8 +56,8 @@ jobs:
           $env:JAVA_HOME = $null
           $env:ARCHIVE_COMPRESS_TOOLS = $null
           $env:Path = "$env:SystemRoot/System32;$env:SystemRoot"
-          $inputs = (New-Item -ItemType Directory -Path (Join-Path $work 'Входные файлы')).FullName
-          $output = Join-Path $work 'Выходные файлы'
+          $inputs = (New-Item -ItemType Directory -Path (Join-Path $work 'Входные файлы 日本語')).FullName
+          $output = Join-Path $work 'Выходные файлы 日本語'
           $name = 'Контрольный документ.txt'
           [IO.File]::WriteAllText((Join-Path $inputs $name), 'Проверка релиза ' * 4096)
           $console = Join-Path $image 'archive-compress.exe'

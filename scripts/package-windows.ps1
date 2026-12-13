@@ -90,13 +90,18 @@ try {
             throw "Missing launcher $launcher."
         }
     }
+    if (-not ('ArchiveCompressPackaging.ExecutableManifest' -as [type])) {
+        Add-Type -Path (Join-Path $PSScriptRoot 'windows/ExecutableManifest.cs')
+    }
+    # jpackage places its Windows manifest in the en-US resource (1033).
+    $consoleLauncher = Get-Item -LiteralPath (Join-Path $image 'archive-compress.exe')
+    $consoleLauncher.IsReadOnly = $false
+    [ArchiveCompressPackaging.ExecutableManifest]::Apply($consoleLauncher.FullName,
+        (Join-Path $PSScriptRoot 'windows/ArchiveCompress-console.manifest'), 1033)
     if ($SfxStub) {
         $stub = Join-Path $stage '7zSD.sfx'
         Copy-Item -LiteralPath $SfxStub -Destination $stub
-        if (-not ('ArchiveCompressPackaging.ExecutableManifest' -as [type])) {
-            Add-Type -Path (Join-Path $PSScriptRoot 'windows/ExecutableManifest.cs')
-        }
-        [ArchiveCompressPackaging.ExecutableManifest]::Apply($stub, (Join-Path $PSScriptRoot 'windows/ArchiveCompress.manifest'))
+        [ArchiveCompressPackaging.ExecutableManifest]::Apply($stub, (Join-Path $PSScriptRoot 'windows/ArchiveCompress.manifest'), 0)
         $payload = Join-Path $stage 'payload.7z'
         Push-Location $image
         try {

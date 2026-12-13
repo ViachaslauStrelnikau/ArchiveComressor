@@ -16,14 +16,14 @@ namespace ArchiveCompressPackaging
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern bool EndUpdateResource(IntPtr update, bool discard);
 
-        public static void Apply(string executable, string manifest)
+        public static void Apply(string executable, string manifest, ushort language)
         {
             byte[] data = File.ReadAllBytes(manifest);
             IntPtr update = BeginUpdateResource(executable, false);
             if (update == IntPtr.Zero)
                 throw new Win32Exception();
 
-            if (!UpdateResource(update, new IntPtr(24), new IntPtr(1), 0, data, (uint)data.Length))
+            if (!UpdateResource(update, new IntPtr(24), new IntPtr(1), language, data, (uint)data.Length))
             {
                 int error = Marshal.GetLastWin32Error();
                 EndUpdateResource(update, true);
