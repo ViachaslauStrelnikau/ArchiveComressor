@@ -52,7 +52,7 @@ final class ZipArchive {
             requireSuccess(ToolProcess.run(sevenZip, List.of("a", "-tzip", "-mm=Deflate", "-mx=9",
                     "-mcu=on", "-mmt=1", "-spd", "-scsUTF-8", archive.toString(), "@" + listing),
                     workingDirectory, Duration.ofHours(2)), archive);
-            if (Files.size(archive) >= group.bytes()) {
+            if (members.size() > 1 && Files.size(archive) >= group.bytes()) {
                 throw new VerifiedCopy.CopyFailure("zip_no_savings", archive);
             }
             progress.accept("checking_zip");

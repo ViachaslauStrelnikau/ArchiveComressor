@@ -68,7 +68,7 @@ jobs:
               throw 'Packaged runtime or native tools failed.'
           }
           $restored = Join-Path $work 'Restored'
-          Expand-Archive -LiteralPath (Join-Path $output '_documents.zip') -DestinationPath $restored
+          Expand-Archive -LiteralPath (Join-Path $output ([IO.Path]::ChangeExtension($name, '.zip'))) -DestinationPath $restored
           if ((Get-FileHash -LiteralPath (Join-Path $inputs $name)).Hash -ne (Get-FileHash -LiteralPath (Join-Path $restored $name)).Hash) {
               throw 'Archived document failed SHA-256 verification.'
           }

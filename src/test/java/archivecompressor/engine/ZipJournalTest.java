@@ -23,7 +23,7 @@ class ZipJournalTest {
         Path output = temporary.resolve("Результат");
         Path nested = Files.createDirectory(input.resolve("Отчёты"));
         Files.writeString(input.resolve("Договор.txt"), "contract");
-        Files.writeString(input.resolve("_DOCUMENTS.ZIP"), "existing archive");
+        Files.writeString(input.resolve("ДоГоВоР.ZIP"), "existing archive");
         Files.writeString(nested.resolve("Итог.txt"), "report");
         var plan = new ArchivePlanner().analyze(input, output, Parallelism.AUTO);
         var workspace = JobWorkspace.forDestination(output);
@@ -34,8 +34,8 @@ class ZipJournalTest {
                 var journal = new ZipJournal(connection);
                 var root = journal.first("queued", 0).orElseThrow();
                 var child = journal.first("queued", root.id()).orElseThrow();
-                assertEquals(Path.of("_documents-2.zip"), root.output());
-                assertEquals(Path.of("Отчёты", "_documents.zip"), child.output());
+                assertEquals(Path.of("Договор-2.zip"), root.output());
+                assertEquals(Path.of("Отчёты", "Итог.zip"), child.output());
                 assertEquals(1, journal.members(root).size());
                 assertEquals(1, journal.members(child).size());
                 savePublishing(journal, root, Files.writeString(output.resolve(root.output()), "published"));
@@ -52,8 +52,8 @@ class ZipJournalTest {
         assertEquals(1, result.copied());
         assertEquals(1, result.errors());
         assertFalse(Files.exists(output.resolve("Договор.txt")));
-        assertEquals("foreign content", Files.readString(output.resolve("Отчёты/_documents.zip")));
-        assertEquals("existing archive", Files.readString(output.resolve("_DOCUMENTS.ZIP")));
+        assertEquals("foreign content", Files.readString(output.resolve("Отчёты/Итог.zip")));
+        assertEquals("existing archive", Files.readString(output.resolve("ДоГоВоР.ZIP")));
     }
 
     private static void savePublishing(ZipJournal journal, ZipJournal.Group group, Path file) throws Exception {

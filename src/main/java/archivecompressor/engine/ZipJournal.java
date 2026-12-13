@@ -8,7 +8,6 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -44,13 +43,6 @@ final class ZipJournal {
         plan.directories().forEach(path -> reserved.add(path.toString()));
         plan.files().forEach(file -> reserved.add(file.outputPath().toString()));
         plan.issues().forEach(issue -> reserved.add(issue.relativePath().toString()));
-        var folders = new LinkedHashMap<Path, List<ArchivePlan.FileTask>>();
-        for (var file : plan.files()) {
-            if (file.category() == ArchivePlan.Category.DOCUMENT) {
-                Path parent = file.relativePath().getParent();
-                folders.computeIfAbsent(parent == null ? Path.of("") : parent, ignored -> new ArrayList<>()).add(file);
-            }
-        }
         try (var group = connection.prepareStatement("""
                      INSERT INTO zip_group (id, output_path, source_bytes) VALUES (?, ?, ?)
                      """);
@@ -58,25 +50,28 @@ final class ZipJournal {
                      UPDATE task SET archive_ref = ?, state = 'zip_pending' WHERE input_path = ?
                      """)) {
             long id = 0;
-            for (var entry : folders.entrySet()) {
-                group.setLong(1, ++id);
-                group.setString(2, reserve(entry.getKey(), reserved).toString());
-                group.setLong(3, entry.getValue().stream().mapToLong(ArchivePlan.FileTask::size).reduce(0, Math::addExact));
-                group.executeUpdate();
-                for (var file : entry.getValue()) {
-                    member.setLong(1, id);
-                    member.setString(2, file.relativePath().toString());
-                    member.addBatch();
+            for (var file : plan.files()) {
+                if (file.category() != ArchivePlan.Category.DOCUMENT) {
+                    continue;
                 }
-                member.executeBatch();
+                group.setLong(1, ++id);
+                group.setString(2, reserve(file.outputPath(), reserved).toString());
+                group.setLong(3, file.size());
+                group.executeUpdate();
+                member.setLong(1, id);
+                member.setString(2, file.relativePath().toString());
+                member.executeUpdate();
             }
         }
     }
 
-    private static Path reserve(Path folder, TreeSet<String> reserved) {
-        Path name = folder.resolve("_documents.zip");
+    private static Path reserve(Path document, TreeSet<String> reserved) {
+        String original = document.getFileName().toString();
+        int extension = original.lastIndexOf('.');
+        String stem = extension > 0 ? original.substring(0, extension) : original;
+        Path name = document.resolveSibling(stem + ".zip");
         for (int suffix = 2; !reserved.add(name.toString()); suffix++) {
-            name = folder.resolve("_documents-" + suffix + ".zip");
+            name = document.resolveSibling(stem + "-" + suffix + ".zip");
         }
         return name;
     }
