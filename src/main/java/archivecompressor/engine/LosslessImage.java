@@ -60,7 +60,7 @@ final class LosslessImage {
             }
             List<String> metadata = jpeg ? ImageMetadata.jpeg(stagedSource) : ImageMetadata.png(stagedSource);
             BufferedImage original = decode(stagedSource, jpeg);
-            best = encode(tool, stagedSource.getFileName(), file, temporary, jpeg, metadata, original, progress);
+            best = encode(tool, stagedSource, file, temporary, jpeg, metadata, original, progress);
         } finally {
             Files.deleteIfExists(stagedSource);
         }
@@ -75,7 +75,7 @@ final class LosslessImage {
         return new Result(best.sha256(), best.bytes());
     }
 
-    private static CandidateFile encode(Path tool, Path sourceName, ArchivePlan.FileTask file, Path temporary,
+    private static CandidateFile encode(Path tool, Path source, ArchivePlan.FileTask file, Path temporary,
                                         boolean jpeg, List<String> metadata, BufferedImage original, Consumer<String> progress)
             throws IOException {
         CandidateFile best = null;
@@ -91,7 +91,7 @@ final class LosslessImage {
                     args.add("-progressive");
                 }
                 // Relative ASCII names also work with Windows builds that use ANSI file APIs.
-                args.addAll(List.of(jpeg ? "-outfile" : "--out", candidate.getFileName().toString(), sourceName.toString()));
+                args.addAll(List.of(jpeg ? "-outfile" : "--out", candidate.getFileName().toString(), source.getFileName().toString()));
                 if (ToolProcess.run(tool, args, candidate.getParent(), Duration.ofMinutes(10)).exitCode() != 0) {
                     throw new VerifiedCopy.CopyFailure("image_tool_failed", file.relativePath());
                 }
@@ -100,7 +100,7 @@ final class LosslessImage {
                     throw new VerifiedCopy.CopyFailure("image_no_savings", file.relativePath());
                 }
                 progress.accept("image_verify_pixels");
-                verifyCandidate(candidate, jpeg, metadata, original);
+                verifyCandidate(candidate, jpeg, metadata, original, source);
                 try (var stored = FileChannel.open(candidate, WRITE, NOFOLLOW_LINKS)) {
                     stored.force(true);
                 }
@@ -121,6 +121,17 @@ final class LosslessImage {
         return best;
     }
 
+    private static void restoreReorderedMetadata(Path source, Path candidate) throws IOException {
+        Path reordered = Files.createTempFile(candidate.getParent(), "jpeg-metadata-", ".tmp");
+        try {
+            Files.delete(reordered);
+            JpegMarkers.restore(JpegMarkers.source(source), candidate, reordered);
+            Files.move(reordered, candidate, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        } finally {
+            Files.deleteIfExists(reordered);
+        }
+    }
+
     boolean available(ArchivePlan.Category category) {
         return switch (category) {
             case JPEG -> binaries.containsKey(JPEGTRAN);
@@ -138,7 +149,18 @@ final class LosslessImage {
     }
 
     static void verifyCandidate(Path candidate, boolean jpeg, List<String> metadata, BufferedImage original) throws IOException {
-        if (!metadata.equals(jpeg ? ImageMetadata.jpeg(candidate) : ImageMetadata.png(candidate))) {
+        verifyCandidate(candidate, jpeg, metadata, original, null);
+    }
+
+    static void verifyCandidate(Path candidate, boolean jpeg, List<String> metadata, BufferedImage original, Path source)
+            throws IOException {
+        var actual = jpeg ? ImageMetadata.jpeg(candidate) : ImageMetadata.png(candidate);
+        if (!metadata.equals(actual) && jpeg && source != null
+                && metadata.stream().sorted().toList().equals(actual.stream().sorted().toList())) {
+            restoreReorderedMetadata(source, candidate);
+            actual = ImageMetadata.jpeg(candidate);
+        }
+        if (!metadata.equals(actual)) {
             throw new VerifiedCopy.CopyFailure("image_metadata_mismatch", candidate);
         }
         BufferedImage result = decode(candidate, jpeg);

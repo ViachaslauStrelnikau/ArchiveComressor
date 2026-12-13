@@ -71,6 +71,33 @@ class LosslessImageTest {
                 () -> ImageMetadata.jpeg(multiple)).code);
     }
 
+    @Test
+    void restoresJpegMarkerOrderOnlyWhenThePayloadsMatch() throws Exception {
+        var image = new BufferedImage(8, 8, BufferedImage.TYPE_INT_RGB);
+        Path base = write(image, "base.jpg", "JPEG");
+        Path source = withComments(base, "source.jpg", 'a', 'b');
+        Path reordered = withComments(base, "reordered.jpg", 'b', 'a');
+        Path changed = withComments(base, "changed.jpg", 'b', 'c');
+        var metadata = ImageMetadata.jpeg(source);
+        var decoded = LosslessImage.decode(source, true);
+
+        LosslessImage.verifyCandidate(reordered, true, metadata, decoded, source);
+        assertEquals(metadata, ImageMetadata.jpeg(reordered));
+        assertEquals("image_metadata_mismatch", assertThrows(VerifiedCopy.CopyFailure.class,
+                () -> LosslessImage.verifyCandidate(changed, true, metadata, decoded, source)).code);
+    }
+
+    private Path withComments(Path base, String name, char first, char second) throws Exception {
+        byte[] source = Files.readAllBytes(base);
+        var output = new ByteArrayOutputStream();
+        output.write(source, 0, 2);
+        for (char comment : new char[]{first, second}) {
+            output.write(new byte[]{(byte) 0xff, (byte) 0xfe, 0, 3, (byte) comment});
+        }
+        output.write(source, 2, source.length - 2);
+        return Files.write(temporary.resolve(name), output.toByteArray());
+    }
+
     private Path write(BufferedImage image, String name, String format) throws Exception {
         Path path = temporary.resolve(name);
         ImageIO.write(image, format, path.toFile());
