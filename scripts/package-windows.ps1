@@ -5,7 +5,9 @@ param(
     [string] $Jar = (Join-Path $PSScriptRoot '../target/archive-compress.jar'),
     [string] $JavaHome = $env:JAVA_HOME,
     [string] $ExpectedJavaVersion = '25.0.5.1',
-    [string] $ToolsDirectory
+    [string] $ToolsDirectory,
+    [string] $SfxStub,
+    [string] $SevenZip = '7z.exe'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -40,9 +42,9 @@ if ($ToolsDirectory) {
 
 $output = [IO.Directory]::CreateDirectory([IO.Path]::GetFullPath($Destination)).FullName
 $output = (Resolve-Path -LiteralPath $output).Path
-$archive = Join-Path $output 'ArchiveCompress-windows-x64.zip'
-if (Test-Path -LiteralPath $archive) {
-    throw "Output already exists at $archive."
+$artifact = Join-Path $output $(if ($SfxStub) { 'ArchiveCompress.exe' } else { 'ArchiveCompress-windows-x64.zip' })
+if ((Test-Path -LiteralPath $artifact) -or ($SfxStub -and (Test-Path -LiteralPath "$artifact.sha256"))) {
+    throw "Output already exists at $artifact."
 }
 $stage = Join-Path $output ('.package-' + [Guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Path $stage
@@ -88,11 +90,45 @@ try {
             throw "Missing launcher $launcher."
         }
     }
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $stagedArchive = Join-Path $stage 'ArchiveCompress.zip'
-    [IO.Compression.ZipFile]::CreateFromDirectory($image, $stagedArchive, [IO.Compression.CompressionLevel]::Optimal, $true)
-    [IO.File]::Move($stagedArchive, $archive)
-    Write-Output $archive
+    if ($SfxStub) {
+        $stub = Join-Path $stage '7zSD.sfx'
+        Copy-Item -LiteralPath $SfxStub -Destination $stub
+        if (-not ('ArchiveCompressPackaging.ExecutableManifest' -as [type])) {
+            Add-Type -Path (Join-Path $PSScriptRoot 'windows/ExecutableManifest.cs')
+        }
+        [ArchiveCompressPackaging.ExecutableManifest]::Apply($stub, (Join-Path $PSScriptRoot 'windows/ArchiveCompress.manifest'))
+        $payload = Join-Path $stage 'payload.7z'
+        Push-Location $image
+        try {
+            & $SevenZip a -t7z '-m0=LZMA' '-md=8m' $payload '.\*' | Out-Host
+            if ($LASTEXITCODE -ne 0) { throw 'Self-extracting payload compression failed.' }
+        } finally {
+            Pop-Location
+        }
+        $stagedExe = Join-Path $stage 'ArchiveCompress.exe'
+        $stream = [IO.File]::Open($stagedExe, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
+        try {
+            foreach ($part in $stub, (Join-Path $PSScriptRoot 'windows/sfx-config.txt'), $payload) {
+                $sourceStream = [IO.File]::OpenRead($part)
+                try { $sourceStream.CopyTo($stream) } finally { $sourceStream.Dispose() }
+            }
+        } finally {
+            $stream.Dispose()
+        }
+        & $SevenZip t -t7z $stagedExe | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw 'Self-extracting EXE integrity check failed.' }
+        $hash = (Get-FileHash -LiteralPath $stagedExe -Algorithm SHA256).Hash.ToLowerInvariant()
+        $stagedChecksum = Join-Path $stage 'ArchiveCompress.exe.sha256'
+        "$hash  ArchiveCompress.exe" | Set-Content -LiteralPath $stagedChecksum -Encoding ascii
+        [IO.File]::Move($stagedExe, $artifact)
+        [IO.File]::Move($stagedChecksum, "$artifact.sha256")
+    } else {
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $stagedArchive = Join-Path $stage 'ArchiveCompress.zip'
+        [IO.Compression.ZipFile]::CreateFromDirectory($image, $stagedArchive, [IO.Compression.CompressionLevel]::Optimal, $true)
+        [IO.File]::Move($stagedArchive, $artifact)
+    }
+    Write-Output $artifact
 } finally {
     $resolvedStage = (Resolve-Path -LiteralPath $stage).Path
     $stageEntry = Get-Item -LiteralPath $resolvedStage -Force

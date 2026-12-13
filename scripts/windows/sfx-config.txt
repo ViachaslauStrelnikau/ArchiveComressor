@@ -1,0 +1,6 @@
+;!@Install@!UTF-8!
+Title="ArchiveCompress"
+Progress="yes"
+Directory=""
+RunProgram="\"%%T\\ArchiveCompress.exe\""
+;!@InstallEnd@!
