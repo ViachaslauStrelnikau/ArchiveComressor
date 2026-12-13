@@ -19,36 +19,44 @@ public final class JobControl {
     }
 
     public static void checkNewDestination(Path output) throws IOException, SQLException {
-        Path target = ArchivePaths.resolveDestination(output);
-        var existing = find(target);
-        if (existing.isPresent()) {
-            var job = existing.get();
-            if (job.completed()) {
-                throw new IOException("В этой папке уже есть результат. Нажмите «Новое задание» и выберите пустую выходную папку.");
-            }
-            if (job.writerActive()) {
-                throw new IOException("В этой папке выполняется задание. Для нового задания выберите другую папку.");
-            }
+        var workspace = JobWorkspace.forDestination(output);
+        if (Files.exists(workspace.journal(), NOFOLLOW_LINKS) && !JobJournal.completed(JobJournal.read(workspace))) {
             throw new IOException("Для этой папки сохранено незавершённое задание. Нажмите «Продолжить» или выберите другую папку.");
         }
-        JobJournal.checkEmptyDestination(target);
+    }
+
+    public static boolean destinationHasFiles(Path output) throws IOException {
+        if (!Files.exists(output, NOFOLLOW_LINKS)) {
+            return false;
+        }
+        VerifiedCopy.requireDirectory(output);
+        try (var entries = Files.newDirectoryStream(output)) {
+            return entries.iterator().hasNext();
+        }
     }
 
     public static Optional<Saved> find(Path output) throws IOException, SQLException {
         var workspace = JobWorkspace.forDestination(output);
+        var active = findActive(workspace);
+        return active.isPresent() ? active : JobHistory.find(workspace).map(snapshot -> new Saved(snapshot, false));
+    }
+
+    public static Optional<Saved> findActive(Path output) throws IOException, SQLException {
+        return findActive(JobWorkspace.forDestination(output));
+    }
+
+    private static Optional<Saved> findActive(JobWorkspace workspace) throws IOException, SQLException {
         try {
             if (Files.exists(workspace.journal(), NOFOLLOW_LINKS)) {
-                var snapshot = JobJournal.current(workspace);
+                var snapshot = JobJournal.read(workspace);
                 return Optional.of(new Saved(snapshot, !JobJournal.completed(snapshot) && workspace.writerActive()));
             }
         } catch (IOException | SQLException failure) {
-            var completed = JobHistory.find(workspace);
-            if (completed.isPresent()) {
-                return completed.map(snapshot -> new Saved(snapshot, false));
+            if (Files.exists(workspace.journal(), NOFOLLOW_LINKS)) {
+                throw failure;
             }
-            throw failure;
         }
-        return JobHistory.find(workspace).map(snapshot -> new Saved(snapshot, false));
+        return Optional.empty();
     }
 
     public static JobJournal.Snapshot pause(Path output) throws IOException, SQLException, InterruptedException {

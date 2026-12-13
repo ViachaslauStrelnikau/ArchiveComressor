@@ -4,6 +4,7 @@ import archivecompressor.engine.ArchivePlanner;
 import archivecompressor.engine.CompressionSettings;
 import archivecompressor.engine.CompressionSettings.VideoQuality;
 import archivecompressor.engine.CopyJob;
+import archivecompressor.engine.DestinationMode;
 import archivecompressor.engine.JobControl;
 import archivecompressor.engine.JobEvent;
 import archivecompressor.engine.JobJournal;
@@ -16,6 +17,7 @@ import javax.swing.table.DefaultTableModel;
 import java.awt.*;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
+import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.LocalTime;
@@ -64,7 +66,6 @@ final class ArchiveWindow extends JFrame {
     private final JButton pause = new JButton("Пауза");
     private final JButton stop = new JButton("Остановить");
     private final JButton resume = new JButton("Продолжить");
-    private final JButton newJob = new JButton("Новое задание");
     private final JButton report = new JButton("Открыть отчёт");
     private final JLabel notice = new JLabel();
     private final JLabel status = new JLabel("Укажите входную и выходную папки");
@@ -137,7 +138,7 @@ final class ArchiveWindow extends JFrame {
         place(controls, notice, 0, 5, 3, 1, GridBagConstraints.HORIZONTAL);
         var commands = new JPanel(new FlowLayout(FlowLayout.LEADING, 8, 0));
         commands.setOpaque(false);
-        for (var button : List.of(analyze, start, pause, stop, resume, newJob)) {
+        for (var button : List.of(analyze, start, pause, stop, resume)) {
             commands.add(button);
         }
         place(controls, commands, 0, 6, 3, 1, GridBagConstraints.HORIZONTAL);
@@ -227,12 +228,6 @@ final class ArchiveWindow extends JFrame {
         analyze.addActionListener(event -> analyze());
         start.addActionListener(event -> start(false));
         resume.addActionListener(event -> start(true));
-        newJob.addActionListener(event -> {
-            output.setText("");
-            history.setText("");
-            status.setText("Выберите новую или пустую выходную папку.");
-            output.requestFocusInWindow();
-        });
         stop.addActionListener(event -> stop());
         pause.addActionListener(event -> pause());
         report.addActionListener(event -> openReport());
@@ -336,11 +331,18 @@ final class ArchiveWindow extends JFrame {
                 return;
             }
             Path destination = chosen.outputPath();
+            DestinationMode mode = continuing ? DestinationMode.EMPTY : chooseDestinationMode(prepared.archive().paths().output());
+            if (mode == null) {
+                return;
+            }
             remember(chosen);
             generation++;
             started = System.nanoTime();
             stoppedAt = 0;
             initialBytes = continuing && saved != null ? saved.snapshot().processedBytes() : 0;
+            if (!continuing) {
+                saved = null;
+            }
             phase = Phase.RUNNING;
             engineStarted = false;
             runOutput = destination;
@@ -354,11 +356,28 @@ final class ArchiveWindow extends JFrame {
             refreshControls();
             var engine = new CopyJob(events::add);
             background(() -> continuing ? engine.resume(destination, Optional.of(chosen.jobs()), token)
-                    : engine.start(prepared.archive(), chosen.compression(), chosen.jobs(), version, token),
+                    : engine.start(prepared.archive(), chosen.compression(), chosen.jobs(), version, token, mode),
                     result -> finished(result), this::operationFailed);
-        } catch (IllegalArgumentException ex) {
+        } catch (IllegalArgumentException | IOException ex) {
             showError(ex);
         }
+    }
+
+    private DestinationMode chooseDestinationMode(Path destination) throws IOException {
+        if (!JobControl.destinationHasFiles(destination)) {
+            return DestinationMode.EMPTY;
+        }
+        Object[] options = {"Очистить папку", "Заменить совпадающие файлы", "Отмена"};
+        int answer = JOptionPane.showOptionDialog(this,
+                "Выходная папка содержит файлы.\n" + destination
+                        + "\n\nОчистка удалит всё содержимое папки. При замене совпадений остальные файлы сохранятся.",
+                "Выходная папка не пуста", JOptionPane.DEFAULT_OPTION, JOptionPane.WARNING_MESSAGE,
+                null, options, options[2]);
+        return switch (answer) {
+            case 0 -> DestinationMode.CLEAR;
+            case 1 -> DestinationMode.REPLACE_FILES;
+            default -> null;
+        };
     }
 
     private void pause() {
@@ -446,8 +465,7 @@ final class ArchiveWindow extends JFrame {
 
     private void poll() {
         long now = System.nanoTime();
-        if (reading || now < nextPoll || output.getText().isBlank()
-                || phase == Phase.IDLE && (plan != null || saved != null && saved.completed())) {
+        if (reading || now < nextPoll || output.getText().isBlank() || phase == Phase.IDLE && plan != null) {
             return;
         }
         Path destination;
@@ -457,9 +475,10 @@ final class ArchiveWindow extends JFrame {
             return;
         }
         long current = generation;
+        boolean activeOnly = phase != Phase.IDLE || saved != null && saved.completed();
         reading = true;
         nextPoll = now + 500_000_000;
-        background(() -> JobControl.find(destination), result -> {
+        background(() -> activeOnly ? JobControl.findActive(destination) : JobControl.find(destination), result -> {
             reading = false;
             if (generation == current && result.isPresent()) {
                 var previous = saved;
@@ -472,6 +491,9 @@ final class ArchiveWindow extends JFrame {
                 }
                 display(snapshot);
                 refreshControls();
+            } else if (generation == current && phase == Phase.IDLE && saved != null && !saved.completed()) {
+                saved = null;
+                changed(false);
             }
         }, ignored -> reading = false);
     }
@@ -561,8 +583,8 @@ final class ArchiveWindow extends JFrame {
             case PAUSING -> "Ожидание паузы";
             case STOPPING -> "Останавливается";
             default -> switch (snapshot.state()) {
-                case "completed" -> "Готово. Для следующего запуска нажмите «Новое задание».";
-                case "completed_with_exceptions" -> "Готово с исключениями. Для следующего запуска нажмите «Новое задание».";
+                case "completed" -> "Готово";
+                case "completed_with_exceptions" -> "Готово с исключениями";
                 case "paused" -> "Пауза подтверждена";
                 case "stopped" -> "Остановлено";
                 case "running", "pausing" -> saved.writerActive()
@@ -618,13 +640,12 @@ final class ArchiveWindow extends JFrame {
         quality.setEnabled(editable && !unfinished && images.getSelectedIndex() == 0);
         notice.setText(images.getSelectedIndex() == 0 || video.getSelectedIndex() != 0
                 ? "Качество JPEG 80 использует Jpegli с проверкой качества. Видео копируется." : " ");
-        analyze.setEnabled(editable && saved == null && !input.getText().isBlank() && !output.getText().isBlank());
-        start.setEnabled(editable && saved == null && plan != null && plan.archive().requiredBytes() <= plan.archive().usableBytes());
+        analyze.setEnabled(editable && !unfinished && !input.getText().isBlank() && !output.getText().isBlank());
+        start.setEnabled(editable && !unfinished && plan != null);
         boolean waitingForPause = pausePending || saved != null && saved.writerActive() && saved.snapshot().pauseRequested();
         pause.setEnabled(!waitingForPause && (external || phase == Phase.RUNNING && engineStarted));
         stop.setEnabled(phase == Phase.RUNNING || phase == Phase.PAUSING);
         resume.setEnabled(editable && unfinished);
-        newJob.setEnabled(editable && !output.getText().isBlank());
         report.setEnabled(saved != null && saved.snapshot().report().isPresent());
     }
 

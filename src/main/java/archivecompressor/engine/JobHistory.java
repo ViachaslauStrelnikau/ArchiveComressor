@@ -15,6 +15,7 @@ import java.util.UUID;
 
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 import static java.nio.file.StandardCopyOption.ATOMIC_MOVE;
+import static java.nio.file.StandardCopyOption.REPLACE_EXISTING;
 
 final class JobHistory {
     private static final Set<String> WORKSPACE_ENTRIES = Set.of("journal.sqlite", "journal.sqlite-shm",
@@ -24,6 +25,11 @@ final class JobHistory {
 
     static Optional<JobJournal.Snapshot> find(JobWorkspace active) throws IOException, SQLException {
         JobWorkspace saved = savedWorkspace(active, root());
+        Path latest = saved.serviceDirectory().resolve("latest");
+        if (Files.isRegularFile(latest, NOFOLLOW_LINKS)) {
+            String jobId = UUID.fromString(Files.readString(latest).strip()).toString();
+            saved = new JobWorkspace(active.destination(), saved.serviceDirectory().resolve(jobId));
+        }
         if (!Files.exists(saved.journal(), NOFOLLOW_LINKS)) {
             return Optional.empty();
         }
@@ -31,13 +37,13 @@ final class JobHistory {
     }
 
     static JobJournal.Snapshot store(JobWorkspace active, JobJournal.Snapshot outcome) throws IOException, SQLException {
-        Path root = ArchivePaths.resolveDestination(root());
-        if (root.startsWith(outcome.input()) || root.startsWith(outcome.output())) {
-            throw new IOException("История заданий должна находиться вне исходной и выходной папок.");
-        }
+        Path root = checkLocation(new ArchivePaths(outcome.input(), outcome.output()));
         Files.createDirectories(root);
         VerifiedCopy.requireDirectory(root);
-        JobWorkspace saved = savedWorkspace(active, root);
+        Path history = savedWorkspace(active, root).serviceDirectory();
+        VerifiedCopy.ensureDirectory(root, history.getFileName(), true);
+        String jobId = UUID.fromString(outcome.jobId()).toString();
+        var saved = new JobWorkspace(active.destination(), history.resolve(jobId));
         var staging = new JobWorkspace(active.destination(), Files.createTempDirectory(root, "job-"));
         try {
             try (var connection = JobJournal.connect(active.journal(), false);
@@ -46,11 +52,36 @@ final class JobHistory {
                 backup.execute();
             }
             Files.copy(active.report(), staging.report());
-            Files.move(staging.serviceDirectory(), saved.serviceDirectory(), ATOMIC_MOVE);
+            if (!Files.exists(saved.journal(), NOFOLLOW_LINKS)) {
+                Files.move(staging.serviceDirectory(), saved.serviceDirectory(), ATOMIC_MOVE);
+            }
+            Path pointer = Files.createTempFile(history, "latest-", ".tmp");
+            try {
+                Files.writeString(pointer, jobId);
+                Files.move(pointer, history.resolve("latest"), ATOMIC_MOVE, REPLACE_EXISTING);
+            } finally {
+                Files.deleteIfExists(pointer);
+            }
             return JobJournal.read(saved);
         } finally {
             removeTree(staging.serviceDirectory());
         }
+    }
+
+    static Path checkLocation(ArchivePaths paths) throws IOException {
+        Path root = ArchivePaths.resolveDestination(root());
+        if (root.startsWith(paths.input()) || root.startsWith(paths.output()) || paths.output().startsWith(root)) {
+            throw new IOException("История заданий должна находиться вне исходной и выходной папок.");
+        }
+        return root;
+    }
+
+    static JobWorkspace.Lock lock(JobWorkspace workspace, ArchivePaths paths) throws IOException {
+        Path root = checkLocation(paths);
+        Files.createDirectories(root);
+        Path relative = Path.of(workspace.key());
+        VerifiedCopy.ensureDirectory(root, relative, true);
+        return workspace.acquire(root.resolve(relative).resolve("lifecycle.lock"), true);
     }
 
     static void removeWorkspace(JobWorkspace active) throws IOException {

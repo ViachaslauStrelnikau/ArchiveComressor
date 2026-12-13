@@ -80,6 +80,11 @@ public final class CopyJob {
 
     public JobJournal.Snapshot start(ArchivePlan plan, CompressionSettings compression, Parallelism jobs, String version,
                                      Cancellation cancellation) throws IOException, SQLException {
+        return start(plan, compression, jobs, version, cancellation, DestinationMode.EMPTY);
+    }
+
+    public JobJournal.Snapshot start(ArchivePlan plan, CompressionSettings compression, Parallelism jobs, String version,
+                                     Cancellation cancellation, DestinationMode destinationMode) throws IOException, SQLException {
         var current = ArchivePaths.resolve(plan.paths().input(), plan.paths().output());
         if (!current.equals(plan.paths())) {
             throw new IOException("Исходный путь или назначение изменились после анализа.");
@@ -88,17 +93,21 @@ public final class CopyJob {
         if (!workspace.destination().equals(plan.paths().output())) {
             throw new IOException("Путь назначения изменился после анализа.");
         }
-        requireNewJob(workspace);
-        JobJournal.Snapshot result;
-        try (var ignored = workspace.lock()) {
-            requireNewJob(workspace);
-            var tools = NativeTools.inspect(NativeTools.configuredDirectory());
-            JobJournal.initialize(workspace, plan, compression, jobs, version, tools);
-            var stored = JobJournal.read(workspace);
-            events.accept(new JobEvent.PlanReady(stored.jobId(), plan.files().size(), plan.sourceBytes(), plan.requiredBytes()));
-            result = executeAndStore(workspace, jobs, cancellation);
+        try (var lifecycle = JobHistory.lock(workspace, current)) {
+            retireCompletedWorkspace(workspace);
+            JobJournal.Snapshot result;
+            try (var ignored = workspace.lock()) {
+                if (!ArchivePaths.resolve(current.input(), current.output()).equals(current)) {
+                    throw new IOException("Исходный путь или назначение изменились после анализа.");
+                }
+                var tools = NativeTools.inspect(NativeTools.configuredDirectory());
+                JobJournal.initialize(workspace, plan, compression, jobs, version, tools, destinationMode);
+                var stored = JobJournal.read(workspace);
+                events.accept(new JobEvent.PlanReady(stored.jobId(), plan.files().size(), plan.sourceBytes(), plan.requiredBytes()));
+                result = executeAndStore(workspace, jobs, cancellation);
+            }
+            return cleanCompletedWorkspace(workspace, result);
         }
-        return cleanCompletedWorkspace(workspace, result);
     }
 
     public JobJournal.Snapshot resume(Path output) throws IOException, SQLException {
@@ -108,19 +117,29 @@ public final class CopyJob {
     public JobJournal.Snapshot resume(Path output, Optional<Parallelism> jobs, Cancellation cancellation)
             throws IOException, SQLException {
         JobWorkspace workspace = JobWorkspace.forDestination(output);
-        requireUnfinished(JobJournal.status(output));
-        JobJournal.Snapshot result;
-        try (var ignored = workspace.lockExisting()) {
-            var stored = JobJournal.status(output);
-            requireUnfinished(stored);
-            result = executeAndStore(workspace, jobs.orElse(stored.jobs()), cancellation);
+        var observed = JobJournal.status(output);
+        requireUnfinished(observed);
+        try (var lifecycle = JobHistory.lock(workspace, new ArchivePaths(observed.input(), observed.output()))) {
+            JobJournal.Snapshot result;
+            try (var ignored = workspace.lockExisting()) {
+                var stored = JobJournal.status(output);
+                requireUnfinished(stored);
+                result = executeAndStore(workspace, jobs.orElse(stored.jobs()), cancellation);
+            }
+            return cleanCompletedWorkspace(workspace, result);
         }
-        return cleanCompletedWorkspace(workspace, result);
     }
 
-    private static void requireNewJob(JobWorkspace workspace) throws IOException, SQLException {
-        if (JobHistory.find(workspace).isPresent()) {
-            throw new IOException("В назначении уже есть завершённое задание. Выберите другую папку.");
+    private static void retireCompletedWorkspace(JobWorkspace workspace) throws IOException, SQLException {
+        if (Files.exists(workspace.journal(), NOFOLLOW_LINKS) && JobJournal.completed(JobJournal.read(workspace))) {
+            try (var ignored = workspace.lockExisting()) {
+                var previous = JobJournal.read(workspace);
+                if (!JobJournal.completed(previous)) {
+                    return;
+                }
+                JobHistory.store(workspace, previous);
+            }
+            JobHistory.removeWorkspace(workspace);
         }
     }
 
@@ -152,6 +171,7 @@ public final class CopyJob {
             throw new IOException("Исходный путь или назначение изменились после планирования.");
         }
         try (var connection = JobJournal.openForExecution(workspace)) {
+            boolean overwrite = JobJournal.overwriteExisting(connection);
             var journal = new JournalTasks(connection);
             journal.startRun(jobs);
             Path stage = workspace.serviceDirectory().resolve("pending");
@@ -163,19 +183,19 @@ public final class CopyJob {
                     journal.issue(directory, ArchivePlan.Reason.DESTINATION_CONFLICT);
                 }
             }
-            reconcile(journal, roots.output(), stage, "copied");
-            reconcile(journal, roots.output(), stage, "publishing");
-            reconcile(journal, roots.output(), stage, "optimized");
-            reconcile(journal, roots.output(), stage, "publishing_image");
+            reconcile(journal, roots.output(), stage, "copied", overwrite);
+            reconcile(journal, roots.output(), stage, "publishing", overwrite);
+            reconcile(journal, roots.output(), stage, "optimized", overwrite);
+            reconcile(journal, roots.output(), stage, "publishing_image", overwrite);
             resetStaging(journal, stage);
             var ready = JobJournal.read(workspace);
             events.accept(new JobEvent.Started(ready.jobId(), ready.queued()));
-            String pending = new ZipPass(new ZipJournal(connection), journal, roots, stage, events, stored.jobId())
+            String pending = new ZipPass(new ZipJournal(connection), journal, roots, stage, events, stored.jobId(), overwrite)
                     .run(stored.tools().get(NativeTools.Tool.SEVEN_ZIP.key), jobs, cancellation);
             if (pending == null) {
                 pending = drain(journal, roots, stage, jobs, cancellation, stored.jobId(),
                         LosslessImage.configured(stored.tools()), NativeTools.jpegProfile(stored.tools()),
-                        stored.compression().jpegQuality());
+                        stored.compression().jpegQuality(), overwrite);
             }
             var latest = JobJournal.read(workspace);
             JobReport.write(workspace, connection, stored.engineVersion());
@@ -185,7 +205,8 @@ public final class CopyJob {
         return JobJournal.read(workspace);
     }
 
-    private static void reconcile(JournalTasks journal, Path output, Path stage, String state) throws SQLException {
+    private static void reconcile(JournalTasks journal, Path output, Path stage, String state, boolean overwrite)
+            throws SQLException {
         boolean publishing = state.startsWith("publishing");
         long after = 0;
         for (var batch = journal.page(state, after, PAGE_SIZE); !batch.isEmpty(); batch = journal.page(state, after, PAGE_SIZE)) {
@@ -197,7 +218,7 @@ public final class CopyJob {
                         if (publishing) {
                             journal.update(task, state.equals("publishing_image") ? "optimized" : "copied", task.outputHash(), null);
                         }
-                    } else if (publishing && !Files.exists(target, NOFOLLOW_LINKS)) {
+                    } else if (publishing && VerifiedCopy.canRetryPublication(target, part(stage, task), task.outputHash(), overwrite)) {
                         journal.update(task, "queued", null, null);
                     } else {
                         journal.update(task, "failed", task.outputHash(), "output_conflict");
@@ -217,7 +238,7 @@ public final class CopyJob {
     }
 
     private String drain(JournalTasks journal, ArchivePaths roots, Path stage, Parallelism jobs, Cancellation cancellation,
-                         String jobId, LosslessImage images, JpegCalibration jpegProfile, OptionalInt jpegQuality)
+                         String jobId, LosslessImage images, JpegCalibration jpegProfile, OptionalInt jpegQuality, boolean overwrite)
             throws IOException, SQLException {
         int limit = jobs.workers(4L * 1024 * 1024);
         int imageLimit = jobs.imageWorkers();
@@ -255,7 +276,7 @@ public final class CopyJob {
                     var claimed = new JournalTasks.Task(task.ordinal(), task.file(), "staging", null);
                     long stagedBytes = optimize ? task.file().size() * 3 : task.file().size();
                     results.submit(() -> prepare(roots, stage, claimed, images, optimize, useJpegProfile ? jpegProfile : null,
-                            jpegQuality, stagedBytes, jobId));
+                            jpegQuality, stagedBytes, jobId, overwrite));
                     active++;
                     if (optimize) {
                         activeImages++;
@@ -294,7 +315,7 @@ public final class CopyJob {
                                 pausing(journal, jobId);
                             }
                         } else {
-                            publish(journal, roots, stage, result, jobId);
+                            publish(journal, roots, stage, result, jobId, overwrite);
                         }
                     }
                 } catch (InterruptedException ex) {
@@ -331,15 +352,13 @@ public final class CopyJob {
 
     private Staging prepare(ArchivePaths roots, Path stage, JournalTasks.Task task, LosslessImage images,
                             boolean optimize, JpegCalibration jpegProfile, OptionalInt jpegQuality,
-                            long reservedBytes, String jobId) {
+                            long reservedBytes, String jobId, boolean overwrite) {
         Path temporary = part(stage, task);
         try {
             VerifiedCopy.requireDirectory(stage);
             removePart(temporary);
             Path target = VerifiedCopy.destination(roots.output(), task.file().outputPath(), false);
-            if (Files.exists(target, NOFOLLOW_LINKS)) {
-                throw new VerifiedCopy.CopyFailure("output_conflict", target);
-            }
+            VerifiedCopy.requirePublishTarget(target, overwrite);
             String note = null;
             boolean jpeg = task.file().category() == ArchivePlan.Category.JPEG;
             if (jpeg || task.file().category() == ArchivePlan.Category.PNG) {
@@ -406,7 +425,8 @@ public final class CopyJob {
         };
     }
 
-    private void publish(JournalTasks journal, ArchivePaths roots, Path stage, Staging result, String jobId) throws SQLException {
+    private void publish(JournalTasks journal, ArchivePaths roots, Path stage, Staging result, String jobId, boolean overwrite)
+            throws SQLException {
         var current = result.task();
         Path temporary = part(stage, current);
         try {
@@ -419,7 +439,7 @@ public final class CopyJob {
             String completed = result.optimized() ? "optimized" : "copied";
             journal.update(current, publishing, result.hash(), result.note(), result.bytes());
             current = new JournalTasks.Task(current.ordinal(), current.file(), publishing, result.hash());
-            VerifiedCopy.publish(temporary, target);
+            VerifiedCopy.publish(temporary, target, overwrite);
             journal.update(current, completed, result.hash(), null);
             events.accept(new JobEvent.Finished(jobId, current.ordinal(), current.file().relativePath(), completed, result.note()));
         } catch (IOException ex) {

@@ -16,6 +16,8 @@ import java.util.function.BiConsumer;
 import java.util.function.LongConsumer;
 
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
+import static java.nio.file.StandardCopyOption.ATOMIC_MOVE;
+import static java.nio.file.StandardCopyOption.REPLACE_EXISTING;
 import static java.nio.file.StandardOpenOption.CREATE_NEW;
 import static java.nio.file.StandardOpenOption.READ;
 import static java.nio.file.StandardOpenOption.WRITE;
@@ -159,9 +161,23 @@ final class VerifiedCopy {
     }
 
     static void publish(Path temporary, Path output) throws IOException {
-        if (Files.exists(output, NOFOLLOW_LINKS)) {
-            throw new CopyFailure("output_conflict", output);
+        publish(temporary, output, false);
+    }
+
+    static void requirePublishTarget(Path output, boolean overwrite) throws IOException {
+        try {
+            var attributes = Files.readAttributes(output, BasicFileAttributes.class, NOFOLLOW_LINKS);
+            if (!overwrite || !attributes.isRegularFile() || attributes.isOther() || attributes.isSymbolicLink()
+                    || ArchivePlanner.hasAlternateStreams(output)) {
+                throw new CopyFailure("output_conflict", output);
+            }
+        } catch (NoSuchFileException ex) {
+            // A missing file is a valid publication target.
         }
+    }
+
+    static void publish(Path temporary, Path output, boolean overwrite) throws IOException {
+        requirePublishTarget(output, overwrite);
         var storage = Files.getFileStore(output.getParent());
         var stagingStorage = Files.getFileStore(temporary);
         if (!System.getProperty("os.name").startsWith("Windows") || output.toString().startsWith("\\\\")
@@ -174,11 +190,19 @@ final class VerifiedCopy {
             throw new CopyFailure("unsupported_publication_volume", output);
         }
         try {
-            // Same-volume Windows moves without flags use MoveFileEx without REPLACE_EXISTING.
-            Files.move(temporary, output);
+            if (overwrite) {
+                Files.move(temporary, output, ATOMIC_MOVE, REPLACE_EXISTING);
+            } else {
+                // Same-volume Windows moves without flags use MoveFileEx without REPLACE_EXISTING.
+                Files.move(temporary, output);
+            }
         } catch (FileAlreadyExistsException ex) {
             throw new CopyFailure("output_conflict", output);
         }
+    }
+
+    static boolean canRetryPublication(Path target, Path staged, String hash, boolean overwrite) throws IOException {
+        return !Files.exists(target, NOFOLLOW_LINKS) || overwrite && matches(staged, hash);
     }
 
     static boolean matches(Path path, String expected) throws IOException {

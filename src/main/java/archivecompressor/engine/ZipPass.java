@@ -10,8 +10,6 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
-import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
-
 final class ZipPass {
     private final ZipJournal journal;
     private final JournalTasks tasks;
@@ -19,14 +17,17 @@ final class ZipPass {
     private final Path stage;
     private final Consumer<JobEvent> events;
     private final String jobId;
+    private final boolean overwrite;
 
-    ZipPass(ZipJournal journal, JournalTasks tasks, ArchivePaths roots, Path stage, Consumer<JobEvent> events, String jobId) {
+    ZipPass(ZipJournal journal, JournalTasks tasks, ArchivePaths roots, Path stage, Consumer<JobEvent> events, String jobId,
+            boolean overwrite) {
         this.journal = journal;
         this.tasks = tasks;
         this.roots = roots;
         this.stage = stage;
         this.events = events;
         this.jobId = jobId;
+        this.overwrite = overwrite;
     }
 
     String run(String pinnedVersion, Parallelism jobs, CopyJob.Cancellation cancellation) throws IOException, SQLException {
@@ -128,7 +129,7 @@ final class ZipPass {
             Path target = VerifiedCopy.destination(roots.output(), group.output(), false);
             var result = staged.prepared();
             journal.beforePublication(group, result.candidate(), result.sourceHashes());
-            VerifiedCopy.publish(candidate, target);
+            VerifiedCopy.publish(candidate, target, overwrite);
             journal.finish(group, "archived", "archived", null);
             events.accept(new JobEvent.Finished(jobId, -group.id(), group.output(), "archived", null));
         } catch (IOException ex) {
@@ -159,7 +160,8 @@ final class ZipPass {
                     if (state.equals("publishing")) {
                         journal.finish(group, "archived", "archived", null);
                     }
-                } else if (state.equals("publishing") && !Files.exists(target, NOFOLLOW_LINKS)) {
+                } else if (state.equals("publishing")
+                        && VerifiedCopy.canRetryPublication(target, partial(group), group.hash(), overwrite)) {
                     journal.state(group, "queued");
                 } else {
                     journal.finish(group, "failed", "failed", "output_conflict");

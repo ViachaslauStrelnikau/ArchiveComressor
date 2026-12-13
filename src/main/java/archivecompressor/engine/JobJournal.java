@@ -20,7 +20,7 @@ import java.util.UUID;
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 
 public final class JobJournal {
-    private static final int SCHEMA_VERSION = 6;
+    private static final int SCHEMA_VERSION = 7;
     private static final int BUSY_TIMEOUT_MS = 5000;
 
     private JobJournal() {}
@@ -36,19 +36,19 @@ public final class JobJournal {
     }
 
     static Snapshot current(JobWorkspace workspace) throws IOException, SQLException {
-        var completed = JobHistory.find(workspace);
-        if (completed.isPresent()) {
-            return completed.get();
-        }
         try {
-            return read(workspace);
+            if (Files.exists(workspace.journal(), NOFOLLOW_LINKS)) {
+                return read(workspace);
+            }
         } catch (IOException | SQLException failure) {
-            completed = JobHistory.find(workspace);
+            var completed = JobHistory.find(workspace);
             if (completed.isPresent()) {
                 return completed.get();
             }
             throw failure;
         }
+        var completed = JobHistory.find(workspace);
+        return completed.isPresent() ? completed.get() : read(workspace);
     }
 
     static boolean completed(Snapshot snapshot) {
@@ -62,17 +62,21 @@ public final class JobJournal {
 
     static void initialize(JobWorkspace workspace, ArchivePlan plan, CompressionSettings compression, Parallelism jobs,
                            String version, Map<String, String> tools) throws IOException, SQLException {
+        initialize(workspace, plan, compression, jobs, version, tools, DestinationMode.EMPTY);
+    }
+
+    static void initialize(JobWorkspace workspace, ArchivePlan plan, CompressionSettings compression, Parallelism jobs,
+                           String version, Map<String, String> tools, DestinationMode destinationMode)
+            throws IOException, SQLException {
         if (Files.exists(workspace.journal(), NOFOLLOW_LINKS)) {
             throw new IOException("В назначении уже есть задание. Используйте status или resume.");
         }
-        checkEmptyDestination(workspace.destination());
-        Files.createDirectories(workspace.destination());
         Path pending = Files.createTempFile(workspace.serviceDirectory(), "initialize-", ".sqlite");
         try {
             try (var connection = connect(pending, false)) {
                 connection.setAutoCommit(false);
                 createSchema(connection);
-                insertJob(connection, plan, compression, jobs, version);
+                insertJob(connection, plan, compression, jobs, version, destinationMode == DestinationMode.REPLACE_FILES);
                 insertPlan(connection, plan);
                 insertTools(connection, tools);
                 if (!tools.isEmpty()) {
@@ -80,6 +84,10 @@ public final class JobJournal {
                 }
                 connection.commit();
             }
+            if (!ArchivePaths.resolve(plan.paths().input(), workspace.destination()).equals(plan.paths())) {
+                throw new IOException("Исходный путь или назначение изменились после анализа.");
+            }
+            destinationMode.prepare(workspace.destination());
             Files.move(pending, workspace.journal());
         } finally {
             Files.deleteIfExists(pending);
@@ -140,7 +148,10 @@ public final class JobJournal {
                     if (schema <= 4) {
                         ZipJournal.createSchema(statement);
                     }
-                    statement.execute("ALTER TABLE task ADD COLUMN result_bytes INTEGER");
+                    if (schema <= 5) {
+                        statement.execute("ALTER TABLE task ADD COLUMN result_bytes INTEGER");
+                    }
+                    statement.execute("ALTER TABLE job ADD COLUMN overwrite_existing INTEGER NOT NULL DEFAULT 0");
                     statement.execute("PRAGMA user_version = " + SCHEMA_VERSION);
                     connection.commit();
                     connection.setAutoCommit(true);
@@ -156,6 +167,13 @@ public final class JobJournal {
                 ex.addSuppressed(closeError);
             }
             throw ex;
+        }
+    }
+
+    static boolean overwriteExisting(Connection connection) throws SQLException {
+        try (var statement = connection.createStatement();
+             var row = statement.executeQuery("SELECT overwrite_existing FROM job WHERE singleton = 1")) {
+            return row.next() && row.getBoolean(1);
         }
     }
 
@@ -270,7 +288,8 @@ public final class JobJournal {
                         source_bytes INTEGER NOT NULL,
                         created_at TEXT NOT NULL,
                         run_token TEXT,
-                        pause_token TEXT
+                        pause_token TEXT,
+                        overwrite_existing INTEGER NOT NULL DEFAULT 0
                     )
                     """);
             statement.execute("""
@@ -296,11 +315,11 @@ public final class JobJournal {
     }
 
     private static void insertJob(Connection connection, ArchivePlan plan, CompressionSettings compression,
-                                  Parallelism jobs, String version) throws SQLException {
+                                  Parallelism jobs, String version, boolean overwriteExisting) throws SQLException {
         try (var insert = connection.prepareStatement("""
                 INSERT INTO job (singleton, job_id, input_path, output_path, jpeg_quality, video_quality,
-                                 job_limit, engine_version, profile_version, state, source_bytes, created_at)
-                VALUES (1, ?, ?, ?, ?, ?, ?, ?, 1, 'planned', ?, ?)
+                                 job_limit, engine_version, profile_version, state, source_bytes, created_at, overwrite_existing)
+                VALUES (1, ?, ?, ?, ?, ?, ?, ?, 1, 'planned', ?, ?, ?)
                 """)) {
             insert.setString(1, UUID.randomUUID().toString());
             insert.setString(2, plan.paths().input().toString());
@@ -311,6 +330,7 @@ public final class JobJournal {
             insert.setString(7, version);
             insert.setLong(8, plan.sourceBytes());
             insert.setString(9, Instant.now().toString());
+            insert.setBoolean(10, overwriteExisting);
             insert.executeUpdate();
         }
     }

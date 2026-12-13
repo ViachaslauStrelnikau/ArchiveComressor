@@ -55,15 +55,17 @@ public record JobWorkspace(Path destination, Path serviceDirectory) {
         } catch (FileAlreadyExistsException ignored) {
             requireServiceDirectory();
         }
-        return acquire(FileChannel.open(serviceDirectory.resolve("writer.lock"), CREATE, WRITE, NOFOLLOW_LINKS));
+        return acquire(serviceDirectory.resolve("writer.lock"), true);
     }
 
     Lock lockExisting() throws IOException {
         requireServiceDirectory();
-        return acquire(FileChannel.open(serviceDirectory.resolve("writer.lock"), WRITE, NOFOLLOW_LINKS));
+        return acquire(serviceDirectory.resolve("writer.lock"), false);
     }
 
-    private Lock acquire(FileChannel channel) throws IOException {
+    Lock acquire(Path lockFile, boolean create) throws IOException {
+        FileChannel channel = create ? FileChannel.open(lockFile, CREATE, WRITE, NOFOLLOW_LINKS)
+                : FileChannel.open(lockFile, WRITE, NOFOLLOW_LINKS);
         try {
             try {
                 FileLock lock = channel.tryLock();

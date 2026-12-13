@@ -57,8 +57,8 @@ class CopyJobTest {
         assertEquals(outcome, JobJournal.status(output));
         assertEquals(new JobControl.Saved(outcome, false), JobControl.find(output).orElseThrow());
         assertEquals(outcome, JobControl.pause(output));
-        var existing = assertThrows(IOException.class, () -> JobControl.checkNewDestination(output));
-        assertTrue(existing.getMessage().contains("Новое задание"));
+        JobControl.checkNewDestination(output);
+        assertTrue(JobControl.destinationHasFiles(output));
         assertEquals(outcome, JobJournal.status(output));
         assertThrows(IOException.class, () -> engine.resume(output));
         assertFalse(Files.exists(workspace.serviceDirectory()));
@@ -68,12 +68,74 @@ class CopyJobTest {
     void checksNewDestinationWithoutCreatingOrReplacingFiles() throws Exception {
         JobControl.checkNewDestination(output);
         assertFalse(Files.exists(output));
+        assertFalse(JobControl.destinationHasFiles(output));
         Files.createDirectory(output);
         JobControl.checkNewDestination(output);
+        assertFalse(JobControl.destinationHasFiles(output));
 
         Path existing = Files.writeString(output.resolve("Старый результат.txt"), "сохранённый файл");
-        assertThrows(IOException.class, () -> JobControl.checkNewDestination(output));
+        JobControl.checkNewDestination(output);
+        assertTrue(JobControl.destinationHasFiles(output));
         assertEquals("сохранённый файл", Files.readString(existing));
+    }
+
+    @Test
+    void replacesMatchingFilesOnAnotherRunAndKeepsBothReports() throws Exception {
+        var first = engine.start(input, output, CompressionSettings.DEFAULT, Parallelism.AUTO, "test");
+        Path unrelated = Files.writeString(output.resolve("другой.bin"), "keep");
+        Files.writeString(input.resolve("файл.txt"), "second version");
+
+        var second = runWith(DestinationMode.REPLACE_FILES);
+
+        assertEquals("completed", second.state());
+        assertEquals("second version", Files.readString(output.resolve("файл.txt")));
+        assertEquals("keep", Files.readString(unrelated));
+        assertTrue(Files.isRegularFile(first.report().orElseThrow()));
+        assertFalse(first.jobId().equals(second.jobId()));
+        assertEquals(second, JobJournal.status(output));
+        assertFalse(Files.exists(JobWorkspace.forDestination(output).serviceDirectory()));
+    }
+
+    @Test
+    void clearsTheConfirmedFolderWithoutFollowingJunctions() throws Exception {
+        Files.createDirectory(output);
+        Path stale = Files.createDirectories(output.resolve("устарело"));
+        Files.writeString(stale.resolve("лишний.bin"), "stale");
+        Path junction = stale.resolve("junction");
+        var command = new ProcessBuilder("cmd.exe", "/d", "/c", "mklink", "/J", junction.toString(), input.toString())
+                .redirectErrorStream(true).start();
+        command.getInputStream().readAllBytes();
+        int exitCode = command.waitFor();
+        assertEquals(0, exitCode);
+        try {
+            assertEquals("completed", runWith(DestinationMode.CLEAR).state());
+            assertFalse(Files.exists(stale));
+            assertEquals("тестовые данные", Files.readString(input.resolve("файл.txt")));
+            assertEquals("тестовые данные", Files.readString(output.resolve("файл.txt")));
+        } finally {
+            Files.deleteIfExists(junction);
+        }
+    }
+
+    @Test
+    void resumesAuthorizedReplacementAfterInterruptionBeforeRename() throws Exception {
+        var first = engine.start(input, output, CompressionSettings.DEFAULT, Parallelism.AUTO, "test");
+        Files.writeString(input.resolve("файл.txt"), "updated");
+        var workspace = preparePublication(DestinationMode.REPLACE_FILES);
+        Path part = Files.createDirectory(workspace.serviceDirectory().resolve("pending")).resolve("1.part");
+        Files.copy(input.resolve("файл.txt"), part);
+        assertFalse(JobJournal.status(output).jobId().equals(first.jobId()));
+
+        var outcome = engine.resume(output);
+
+        assertEquals("completed", outcome.state());
+        assertEquals("updated", Files.readString(output.resolve("файл.txt")));
+        assertEquals(outcome, JobJournal.status(output));
+    }
+
+    private JobJournal.Snapshot runWith(DestinationMode mode) throws Exception {
+        var plan = new ArchivePlanner().analyze(input, output, Parallelism.AUTO);
+        return engine.start(plan, CompressionSettings.DEFAULT, Parallelism.AUTO, "test", new CopyJob.Cancellation(), mode);
     }
 
     @Test
@@ -192,10 +254,14 @@ class CopyJobTest {
     }
 
     private JobWorkspace preparePublication() throws Exception {
+        return preparePublication(DestinationMode.EMPTY);
+    }
+
+    private JobWorkspace preparePublication(DestinationMode mode) throws Exception {
         var plan = new ArchivePlanner().analyze(input, output, Parallelism.AUTO);
         var workspace = JobWorkspace.forDestination(plan.paths().output());
         try (var ignored = workspace.lock()) {
-            JobJournal.initialize(workspace, plan, CompressionSettings.DEFAULT, Parallelism.AUTO, "test");
+            JobJournal.initialize(workspace, plan, CompressionSettings.DEFAULT, Parallelism.AUTO, "test", java.util.Map.of(), mode);
             try (var connection = JobJournal.openForExecution(workspace)) {
                 var journal = new JournalTasks(connection);
                 var entry = journal.page("queued", 0, 1).getFirst();
