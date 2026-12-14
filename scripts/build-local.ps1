@@ -31,7 +31,15 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Maven verify failed.' }
 
     $output = Join-Path $buildRoot ('output/build-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
-    $builtExe = & (Join-Path $PSScriptRoot 'package-windows.ps1') -Destination $output -JavaHome $kit.JavaHome -ToolsDirectory $kit.ToolsDirectory -SfxStub $kit.SfxStub -SevenZip $sevenZip
+    $packageArguments = @{
+        Destination = $output
+        JavaHome = $kit.JavaHome
+        ToolsDirectory = $kit.ToolsDirectory
+        SfxStub = $kit.SfxStub
+        SevenZip = $sevenZip
+    }
+    if ($env:ARCHIVE_COMPRESS_VIDEO_KIT) { $packageArguments.VideoKit = $env:ARCHIVE_COMPRESS_VIDEO_KIT }
+    $builtExe = & (Join-Path $PSScriptRoot 'package-windows.ps1') @packageArguments
     $exe = Join-Path $project 'ArchiveCompress.exe'
     $temporaryExe = Join-Path $project ('.ArchiveCompress-' + [Guid]::NewGuid().ToString('N') + '.tmp')
     $temporaryChecksum = "$temporaryExe.sha256"

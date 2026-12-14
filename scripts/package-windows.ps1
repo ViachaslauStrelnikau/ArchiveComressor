@@ -6,6 +6,7 @@ param(
     [string] $JavaHome = $env:JAVA_HOME,
     [string] $ExpectedJavaVersion = '25.0.5.1',
     [string] $ToolsDirectory,
+    [string] $VideoKit,
     [string] $SfxStub,
     [string] $SevenZip = '7z.exe'
 )
@@ -38,6 +39,32 @@ if ($ToolsDirectory) {
         $_.Name -like 'jpeg*.dll' -or $_.Name -like 'turbojpeg*.dll'
     }
     $licenseFolder = Join-Path $tools 'licenses'
+}
+
+$videoFiles = @()
+$videoLicense = $null
+if ($VideoKit) {
+    $videoRoot = (Resolve-Path -LiteralPath $VideoKit).Path
+    $videoBin = Join-Path $videoRoot 'bin'
+    $videoLicense = Get-Item -LiteralPath (Join-Path $videoRoot 'LICENSE.txt')
+    if ($videoLicense.PSIsContainer -or $videoLicense.Length -eq 0) { throw 'Expected a non-empty FFmpeg LICENSE.txt.' }
+    if (Get-ChildItem -LiteralPath $videoBin -File -Filter '*.dll') {
+        throw 'Use the static FFmpeg Windows x64 distribution.'
+    }
+    $versions = @{}
+    foreach ($tool in 'ffmpeg', 'ffprobe') {
+        $file = Get-Item -LiteralPath (Join-Path $videoBin "$tool.exe")
+        $versionInfo = & $file.FullName -version | Out-String
+        $version = [regex]::Match($versionInfo, "(?m)^${tool} version (\S+)")
+        if ($LASTEXITCODE -ne 0 -or -not $version.Success) { throw "Cannot identify $tool." }
+        if ($tool -eq 'ffmpeg' -and ($versionInfo -notmatch '--enable-libx265\b' -or
+                $versionInfo -notmatch '--enable-libvmaf\b' -or $versionInfo -match '--enable-nonfree\b')) {
+            throw 'FFmpeg must include libx265 and libvmaf and omit --enable-nonfree.'
+        }
+        $versions[$tool] = $version.Groups[1].Value
+        $videoFiles += $file
+    }
+    if ($versions.ffmpeg -ne $versions.ffprobe) { throw 'FFmpeg and ffprobe must come from the same build.' }
 }
 
 $output = [IO.Directory]::CreateDirectory([IO.Path]::GetFullPath($Destination)).FullName
@@ -76,14 +103,18 @@ try {
         throw "jpackage failed with exit code $LASTEXITCODE."
     }
     $image = Join-Path $imageDestination 'ArchiveCompress'
-    if ($ToolsDirectory) {
+    if ($ToolsDirectory -or $VideoKit) {
         $packagedTools = Join-Path $image 'app/tools'
         $null = New-Item -ItemType Directory -Path $packagedTools
-        foreach ($tool in $toolFiles) {
+        foreach ($tool in ($toolFiles + $videoFiles)) {
             Copy-Item -LiteralPath $tool.FullName -Destination $packagedTools
         }
-        if (Test-Path -LiteralPath $licenseFolder -PathType Container) {
+        if ($licenseFolder -and (Test-Path -LiteralPath $licenseFolder -PathType Container)) {
             Copy-Item -LiteralPath $licenseFolder -Destination $packagedTools -Recurse
+        }
+        if ($videoLicense) {
+            $videoNotices = [IO.Directory]::CreateDirectory((Join-Path $packagedTools 'licenses/ffmpeg'))
+            Copy-Item -LiteralPath $videoLicense.FullName -Destination $videoNotices.FullName
         }
     }
     if (-not ('ArchiveCompressPackaging.ExecutableManifest' -as [type])) {
