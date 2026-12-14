@@ -69,7 +69,7 @@ final class VideoCalibration {
         var stream = proposed.orElseThrow();
         var timeline = VideoTimeline.inspect(ffprobe, input, work, stream);
         if (timeline.isEmpty()) {
-            return Optional.empty();
+            throw new VerifiedCopy.CopyFailure("video_unsupported_timeline", input);
         }
         var samples = samples(timeline.orElseThrow().frames(), stream.rate());
         int longest = samples.stream().mapToInt(sample -> sample.end() - sample.start()).max().orElseThrow();
@@ -172,7 +172,13 @@ final class VideoCalibration {
         if (sample) {
             args.addAll(List.of("-map", "0:v:0", "-an"));
         } else {
-            args.addAll(List.of("-map", "0", "-map_metadata", "0", "-c", "copy"));
+            for (int track : stream.mediaTracks()) {
+                args.addAll(List.of("-map", "0:" + track));
+            }
+            args.addAll(List.of("-map_metadata", "0", "-c", "copy", "-write_tmcd", "0"));
+            if (!Integer.toString(stream.mediaTracks().size()).equals(fields.get("format.nb_streams"))) {
+                args.addAll(List.of("-movflags", "use_metadata_tags"));
+            }
         }
         args.addAll(List.of("-c:v", "libx265", "-preset", "slow", "-crf", Integer.toString(crf), "-threads:v", "4",
                 "-x265-params", "pools=4:frame-threads=2:log-level=error", "-fps_mode", "passthrough", "-tag:v", "hvc1"));
@@ -198,7 +204,8 @@ final class VideoCalibration {
         command.addAll(args);
         var result = ToolProcess.run(ffmpeg, command, work, TIMEOUT);
         if (result.exitCode() != 0 || !result.stderr().text().isBlank()) {
-            throw new IOException("FFmpeg не завершил калибровочное кодирование.");
+            throw new IOException("FFmpeg не завершил калибровочное кодирование. Код " + result.exitCode()
+                    + ". " + result.stderr().text().strip());
         }
     }
 

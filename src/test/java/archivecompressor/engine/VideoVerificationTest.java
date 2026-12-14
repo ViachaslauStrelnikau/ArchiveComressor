@@ -8,6 +8,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class VideoVerificationTest {
     @Test
@@ -19,15 +20,49 @@ class VideoVerificationTest {
         var candidate = new HashMap<>(source);
         candidate.put("format.tags.encoder", "new tool");
         candidate.put("streams.stream.0.codec_tag_string", "hvc1");
-        var stream = new VideoProbe.Candidate(0, List.of(1), 1920, 1080,
-                new VideoProbe.Rate(25, 1), new VideoProbe.Rate(1, 1000));
+        var stream = new VideoProbe.Candidate(0, List.of(1), List.of(), 1920, 1080,
+                new VideoProbe.Rate(25, 1), new VideoProbe.Rate(1, 1000), false);
 
-        assertTrue(VideoVerification.matchesMetadata(source, candidate, stream));
+        assertTrue(VideoVerification.matchesMetadata(source, candidate, stream, false));
         for (String key : List.of("format.tags.title", "streams.stream.0.color_range",
                 "streams.stream.0.width", "streams.stream.1.start_pts", "streams.stream.1.tags.language")) {
             String original = candidate.put(key, "changed");
-            assertFalse(VideoVerification.matchesMetadata(source, candidate, stream), key);
+            assertFalse(VideoVerification.matchesMetadata(source, candidate, stream, false), key);
             candidate.put(key, original);
         }
+    }
+
+    @Test
+    void verifiesSubtitleMetadataAfterRenumberingAndIgnoresOnlyAuthorizedTimecode() {
+        var rate = new VideoProbe.Rate(25, 1);
+        var original = new VideoProbe.Candidate(0, List.of(), List.of(2), 1920, 1080, rate, rate, true);
+        var encoded = new VideoProbe.Candidate(0, List.of(), List.of(1), 1920, 1080, rate, rate, false);
+        var source = VideoVerification.remap(Map.of("streams.stream.1.tags.handler_name", "Timecode",
+                "streams.stream.2.codec_name", "mov_text", "streams.stream.2.time_base", "1/1000",
+                "streams.stream.2.tags.language", "eng", "format.tags.timecode", "00:00:10:00"), original);
+        assertEquals("eng", source.get("streams.stream.1.tags.language"));
+        var result = new HashMap<>(source);
+        result.remove("format.tags.timecode");
+        result.put("streams.stream.0.codec_tag_string", "hvc1");
+        assertTrue(VideoVerification.matchesMetadata(source, result, encoded, true));
+        assertFalse(VideoVerification.matchesMetadata(source, result, encoded, false));
+        result.put("streams.stream.1.time_base", "1/2000");
+        assertFalse(VideoVerification.matchesMetadata(source, result, encoded, true));
+    }
+
+    @Test
+    void acceptsEquivalentGpsFormattingAndOnlyStandardGeneratedHandlers() {
+        var source = Map.of("format.tags.location", "+12.3456+98.7654", "format.tags.location____", "+12.3456+98.7654");
+        var result = new HashMap<>(Map.of("format.tags.location", "+12.3456+098.7654/",
+                "format.tags.location____", "+12.3456+098.7654/",
+                "streams.stream.0.codec_tag_string", "hvc1", "streams.stream.0.tags.handler_name", "VideoHandler"));
+        var rate = new VideoProbe.Rate(25, 1);
+        var video = new VideoProbe.Candidate(0, List.of(), List.of(), 1920, 1080, rate, rate, false);
+        assertTrue(VideoVerification.matchesMetadata(source, result, video, false));
+        result.put("format.tags.location", "+12.3456+098.7655/");
+        assertFalse(VideoVerification.matchesMetadata(source, result, video, false));
+        result.put("format.tags.location", source.get("format.tags.location"));
+        result.put("streams.stream.0.tags.handler_name", "Other handler");
+        assertFalse(VideoVerification.matchesMetadata(source, result, video, false));
     }
 }

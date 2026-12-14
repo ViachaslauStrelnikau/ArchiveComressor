@@ -1,6 +1,7 @@
 package archivecompressor.engine;
 
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -19,8 +20,12 @@ final class VideoVerification {
     private static final Set<String> GENERATED_TAGS = Set.of("format.tags.major_brand", "format.tags.minor_version",
             "format.tags.compatible_brands", "format.tags.encoder");
     private static final Pattern PCM_HASH = Pattern.compile("SHA256=[0-9a-f]{64}");
+    private static final Pattern LOCATION = Pattern.compile("([+-]\\d+\\.\\d+)([+-]\\d+\\.\\d+)([+-]\\d+(?:\\.\\d+)?)?/?");
+    private static final Set<String> DEFAULT_HANDLERS = Set.of("VideoHandler", "SoundHandler", "SubtitleHandler");
+    // The full verification checks frame timestamps separately. Pair frames by index so
+    // different container time bases in the calibration samples cannot skip a frame.
     private static final String VMAF_NORMALIZATION = "scale=in_range=auto:out_range=limited,format=yuv420p,"
-            + "setparams=range=limited,settb=AVTB,setpts=PTS-STARTPTS";
+            + "setparams=range=limited,settb=1/60,setpts=N";
 
     record Measured(int frames, long sourceBytes, long resultBytes, VideoQualityGate.Scores scores) {
         boolean accepted() {
@@ -35,7 +40,8 @@ final class VideoVerification {
         var candidateFields = VideoProbe.readReport(ffprobe, candidate, work);
         var source = VideoProbe.classify(sourceFields, false).orElseThrow(() -> failure("video_unsupported_source", input));
         var encoded = VideoProbe.classify(candidateFields, true).orElseThrow(() -> failure("video_unsupported_result", candidate));
-        if (!source.equals(encoded) || !matchesMetadata(sourceFields, candidateFields, source)) {
+        if (!matchesLayout(source, encoded)
+                || !matchesMetadata(remap(sourceFields, source), candidateFields, encoded, source.hasTimecode())) {
             throw failure("video_streams_changed", candidate);
         }
         var sourceTimeline = VideoTimeline.inspect(ffprobe, input, work, source);
@@ -43,16 +49,50 @@ final class VideoVerification {
         if (sourceTimeline.isEmpty() || !sourceTimeline.equals(encodedTimeline)) {
             throw failure("video_timeline_changed", candidate);
         }
-        for (int stream : source.audioTracks()) {
-            if (!pcm(ffmpeg, input, work, stream).equals(pcm(ffmpeg, candidate, work, stream))) {
+        for (int i = 0; i < source.audioTracks().size(); i++) {
+            if (!pcm(ffmpeg, input, work, source.audioTracks().get(i))
+                    .equals(pcm(ffmpeg, candidate, work, encoded.audioTracks().get(i)))) {
                 throw failure("video_pcm_changed", candidate);
             }
+        }
+        for (int i = 0; i < source.subtitleTracks().size(); i++) {
+            verifySubtitle(ffprobe, input, source.subtitleTracks().get(i), candidate, encoded.subtitleTracks().get(i), work);
         }
         int frames = sourceTimeline.orElseThrow().frames();
         return new Measured(frames, Files.size(input), Files.size(candidate), vmaf(ffmpeg, input, candidate, work, frames));
     }
 
-    static boolean matchesMetadata(Map<String, String> source, Map<String, String> candidate, VideoProbe.Candidate streams) {
+    private static boolean matchesLayout(VideoProbe.Candidate source, VideoProbe.Candidate candidate) {
+        var tracks = source.mediaTracks();
+        return tracks.indexOf(source.videoTrack()) == candidate.videoTrack()
+                && source.audioTracks().stream().map(tracks::indexOf).toList().equals(candidate.audioTracks())
+                && source.subtitleTracks().stream().map(tracks::indexOf).toList().equals(candidate.subtitleTracks())
+                && source.rate().equals(candidate.rate()) && source.timeBase().equals(candidate.timeBase());
+    }
+
+    static Map<String, String> remap(Map<String, String> fields, VideoProbe.Candidate source) {
+        var tracks = source.mediaTracks();
+        var remapped = new java.util.HashMap<String, String>();
+        String prefix = "streams.stream.";
+        fields.forEach((key, value) -> {
+            if (!key.startsWith(prefix)) {
+                remapped.put(key, value);
+            }
+        });
+        for (int position = 0; position < tracks.size(); position++) {
+            String original = prefix + tracks.get(position) + ".";
+            String output = prefix + position + ".";
+            fields.forEach((key, value) -> {
+                if (key.startsWith(original)) {
+                    remapped.put(output + key.substring(original.length()), value);
+                }
+            });
+        }
+        return remapped;
+    }
+
+    static boolean matchesMetadata(Map<String, String> source, Map<String, String> candidate, VideoProbe.Candidate streams,
+                                   boolean ignoreTimecode) {
         if (!same(source, candidate, "format.", List.of("start_time", "duration"))) {
             return false;
         }
@@ -67,15 +107,78 @@ final class VideoVerification {
                 return false;
             }
         }
-        var sourceMetadata = source.entrySet().stream().filter(entry -> persistent(entry.getKey())).toList();
-        var encodedMetadata = candidate.entrySet().stream().filter(entry -> persistent(entry.getKey())).toList();
-        return sourceMetadata.size() == encodedMetadata.size() && sourceMetadata.stream().allMatch(entry -> candidate.containsKey(entry.getKey())
-                && entry.getValue().equals(candidate.get(entry.getKey())));
+        for (int track : streams.subtitleTracks()) {
+            String subtitle = "streams.stream." + track + ".";
+            if (!same(source, candidate, subtitle, TIMING) || !same(source, candidate, subtitle, List.of("codec_name"))) {
+                return false;
+            }
+        }
+        var sourceMetadata = source.entrySet().stream().filter(entry -> persistent(entry.getKey(), ignoreTimecode)).toList();
+        var encodedMetadata = candidate.entrySet().stream()
+                .filter(entry -> persistent(entry.getKey(), ignoreTimecode))
+                .filter(entry -> source.containsKey(entry.getKey()) || !entry.getKey().endsWith(".tags.handler_name")
+                        || !DEFAULT_HANDLERS.contains(entry.getValue())).toList();
+        return sourceMetadata.size() == encodedMetadata.size() && sourceMetadata.stream().allMatch(entry ->
+                sameMetadataValue(entry.getKey(), entry.getValue(), candidate.get(entry.getKey())));
     }
 
-    private static boolean persistent(String key) {
+    private static boolean sameMetadataValue(String key, String source, String candidate) {
+        if (source.equals(candidate)) {
+            return true;
+        }
+        if (candidate == null || !key.equals("format.tags.location") && !key.startsWith("format.tags.location_")) {
+            return false;
+        }
+        var original = LOCATION.matcher(source);
+        var encoded = LOCATION.matcher(candidate);
+        if (!original.matches() || !encoded.matches()) {
+            return false;
+        }
+        for (int i = 1; i <= original.groupCount(); i++) {
+            String left = original.group(i);
+            String right = encoded.group(i);
+            if (!Objects.equals(left, right) && (left == null || right == null
+                    || new BigDecimal(left).compareTo(new BigDecimal(right)) != 0)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean persistent(String key, boolean ignoreTimecode) {
+        if (ignoreTimecode && key.endsWith(".tags.timecode")) {
+            return false;
+        }
         return key.contains(".disposition.") || key.startsWith("chapters.")
                 || key.contains(".tags.") && !key.endsWith(".tags.encoder") && !GENERATED_TAGS.contains(key);
+    }
+
+    private static void verifySubtitle(Path ffprobe, Path input, int sourceTrack, Path candidate, int candidateTrack,
+                                       Path work) throws IOException {
+        Path sourcePackets = Files.createTempFile(work, "source-subtitles-", ".txt");
+        try {
+            Path candidatePackets = Files.createTempFile(work, "candidate-subtitles-", ".txt");
+            try {
+                subtitlePackets(ffprobe, input, sourceTrack, sourcePackets, work);
+                subtitlePackets(ffprobe, candidate, candidateTrack, candidatePackets, work);
+                if (Files.mismatch(sourcePackets, candidatePackets) != -1) {
+                    throw failure("video_subtitles_changed", candidate);
+                }
+            } finally {
+                Files.deleteIfExists(candidatePackets);
+            }
+        } finally {
+            Files.deleteIfExists(sourcePackets);
+        }
+    }
+
+    private static void subtitlePackets(Path ffprobe, Path video, int track, Path report, Path work) throws IOException {
+        var result = ToolProcess.run(ffprobe, List.of("-v", "error", "-select_streams", Integer.toString(track),
+                "-show_packets", "-show_data_hash", "sha256", "-show_entries", "packet=pts,dts,duration,data_hash",
+                "-of", "compact=p=0", "-o", report.toString(), video.toString()), work, TIMEOUT);
+        if (result.exitCode() != 0 || !result.stderr().text().isBlank()) {
+            throw failure("video_subtitle_verification_failed", video);
+        }
     }
 
     private static boolean same(Map<String, String> source, Map<String, String> candidate, String prefix, List<String> fields) {
@@ -101,7 +204,8 @@ final class VideoVerification {
                     + "[candidate][reference]libvmaf=model=version=" + VideoQualityGate.VMAF_MODEL
                     + ":log_fmt=csv:log_path=frames.csv:n_threads=4:n_subsample=1:shortest=1:repeatlast=0";
             var result = ToolProcess.run(ffmpeg, List.of("-v", "error", "-nostdin", "-xerror", "-threads", "4", "-i", candidate.toString(),
-                    "-threads", "4", "-i", input.toString(), "-filter_complex_threads", "4", "-filter_complex", graph, "-an", "-f", "null", "-"),
+                    "-threads", "4", "-i", input.toString(), "-filter_complex_threads", "4", "-filter_complex", graph, "-an",
+                    "-fps_mode", "passthrough", "-enc_time_base", "filter", "-f", "null", "-"),
                     scratch, TIMEOUT);
             if (result.exitCode() != 0 || !result.stderr().text().isBlank()) {
                 throw failure("video_vmaf_execution_failed", candidate);

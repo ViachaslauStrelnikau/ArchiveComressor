@@ -18,7 +18,16 @@ final class VideoProbe {
     private static final Duration TIMEOUT = Duration.ofSeconds(30);
 
     record Rate(int numerator, int denominator) {}
-    record Candidate(int videoTrack, List<Integer> audioTracks, int width, int height, Rate rate, Rate timeBase) {}
+    record Candidate(int videoTrack, List<Integer> audioTracks, List<Integer> subtitleTracks,
+                     int width, int height, Rate rate, Rate timeBase, boolean hasTimecode) {
+        List<Integer> mediaTracks() {
+            var tracks = new java.util.ArrayList<>(audioTracks);
+            tracks.add(videoTrack);
+            tracks.addAll(subtitleTracks);
+            tracks.sort(Integer::compareTo);
+            return tracks;
+        }
+    }
 
     private VideoProbe() {}
 
@@ -41,14 +50,11 @@ final class VideoProbe {
     }
 
     static Optional<Candidate> classify(String report) throws IOException {
-        return classify(parse(report), VIDEO_CODECS);
+        return classify(parse(report), false);
     }
 
     static Optional<Candidate> classify(Map<String, String> fields, boolean hevc) throws IOException {
-        return classify(fields, hevc ? Set.of("hevc") : VIDEO_CODECS);
-    }
-
-    private static Optional<Candidate> classify(Map<String, String> fields, Set<String> codecs) throws IOException {
+        var codecs = hevc ? Set.of("hevc") : VIDEO_CODECS;
         String container = fields.getOrDefault("format.format_name", "");
         if (!List.of(container.split(",")).contains("mp4") || fields.keySet().stream().anyMatch(key -> key.startsWith("chapters."))) {
             return Optional.empty();
@@ -60,8 +66,16 @@ final class VideoProbe {
         }
         Candidate video = null;
         var audio = new java.util.ArrayList<Integer>();
+        var subtitles = new java.util.ArrayList<Integer>();
+        boolean timecode = false;
         for (int i = 0; i < streams; i++) {
             String prefix = "streams.stream." + i + ".";
+            String type = fields.getOrDefault(prefix + "codec_type", "");
+            String tag = fields.getOrDefault(prefix + "codec_tag_string", "");
+            if (!hevc && type.equals("data") && (tag.equals("priv") || tag.equals("tmcd"))) {
+                timecode |= tag.equals("tmcd");
+                continue;
+            }
             if (fields.keySet().stream().anyMatch(key -> key.startsWith(prefix + "side_data_list."))) {
                 return Optional.empty();
             }
@@ -69,10 +83,11 @@ final class VideoProbe {
             if (track != i || !"0".equals(fields.get(prefix + "disposition.attached_pic"))) {
                 return Optional.empty();
             }
-            String type = fields.getOrDefault(prefix + "codec_type", "");
             String codec = fields.getOrDefault(prefix + "codec_name", "");
             if (type.equals("audio") && AUDIO_CODECS.contains(codec)) {
                 audio.add(track);
+            } else if (type.equals("subtitle") && codec.equals("mov_text")) {
+                subtitles.add(track);
             } else if (type.equals("video") && video == null && codecs.contains(codec)) {
                 if (!PIXEL_FORMATS.contains(fields.getOrDefault(prefix + "pix_fmt", ""))
                         || !"progressive".equals(fields.get(prefix + "field_order"))
@@ -89,13 +104,13 @@ final class VideoProbe {
                 }
                 int width = positiveInt(fields.get(prefix + "width"));
                 int height = positiveInt(fields.get(prefix + "height"));
-                video = new Candidate(track, List.of(), width, height, frameRate, timeBase);
+                video = new Candidate(track, List.of(), List.of(), width, height, frameRate, timeBase, false);
             } else {
                 return Optional.empty();
             }
         }
         return video == null ? Optional.empty() : Optional.of(new Candidate(video.videoTrack(), List.copyOf(audio),
-                video.width(), video.height(), video.rate(), video.timeBase()));
+                List.copyOf(subtitles), video.width(), video.height(), video.rate(), video.timeBase(), timecode));
     }
 
     private static boolean isSdr(String transfer) {

@@ -69,4 +69,24 @@ class VideoProbeTest {
         Files.writeString(timeline, report.replace("timestamp=74|interlaced_frame=0", "timestamp=74|interlaced_frame=1"));
         assertTrue(VideoTimeline.read(timeline, frameRate, timeBase).isEmpty());
     }
+
+    @Test
+    void skipsKnownDataTracksWhileRetainingTextSubtitles() throws Exception {
+        String report = MP4.replace("format.nb_streams=2", "format.nb_streams=4") + """
+                streams.stream.2.index=2
+                streams.stream.2.codec_type="data"
+                streams.stream.2.codec_tag_string="tmcd"
+                streams.stream.2.disposition.attached_pic=0
+                streams.stream.3.index=3
+                streams.stream.3.codec_type="subtitle"
+                streams.stream.3.codec_name="mov_text"
+                streams.stream.3.disposition.attached_pic=0
+                """;
+        var source = VideoProbe.classify(report).orElseThrow();
+        assertEquals(List.of(0, 1, 3), source.mediaTracks());
+        assertEquals(List.of(3), source.subtitleTracks());
+        assertTrue(source.hasTimecode());
+        assertTrue(VideoProbe.classify(report.replace("tmcd", "priv")).isPresent());
+        assertTrue(VideoProbe.classify(report.replace("tmcd", "binx")).isEmpty());
+    }
 }
