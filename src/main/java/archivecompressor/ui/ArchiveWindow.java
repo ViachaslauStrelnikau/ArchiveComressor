@@ -578,7 +578,8 @@ final class ArchiveWindow extends JFrame {
             case "packing_zip" -> "Создание ZIP";
             case "checking_zip" -> "Проверка ZIP";
             case "jpeg_prepare" -> "Подготовка JPEG";
-            case "video_encoding" -> "Кодирование и проверка видео";
+            case "video_probe" -> "Проверка дорожек и кадров";
+            case "video_verify" -> "Проверка результата и VMAF";
             case "jpeg_verify_output" -> "Проверка JPEG перед записью";
             case "image_prepare_lossless" -> "Подготовка изображения";
             case "jpeg_encode_lossless" -> "JPEG без потерь";
@@ -591,6 +592,12 @@ final class ArchiveWindow extends JFrame {
                 }
                 if (stage.startsWith("jpeg_quality_")) {
                     yield "Проверка качества · " + stage.substring("jpeg_quality_".length());
+                }
+                if (stage.startsWith("video_sample_")) {
+                    yield "Подбор качества · фрагмент " + stage.substring("video_sample_".length());
+                }
+                if (stage.startsWith("video_full_")) {
+                    yield "Кодирование всего видео · CRF " + stage.substring("video_full_".length());
                 }
                 yield stage;
             }

@@ -25,15 +25,15 @@ final class VideoCalibration {
 
     static Optional<Measured> measure(Path ffmpeg, Path ffprobe, Path input, Path work, CompressionSettings.VideoQuality profile)
             throws IOException {
-        return measure(ffmpeg, ffprobe, input, work, profile, null);
+        return measure(ffmpeg, ffprobe, input, work, profile, null, ignored -> {});
     }
 
     static Optional<CandidateFile> prepare(Path tools, Path input, ArchivePlan.FileTask file, Path temporary,
-                                           CompressionSettings.VideoQuality profile) throws IOException {
+                                           CompressionSettings.VideoQuality profile, java.util.function.Consumer<String> progress) throws IOException {
         Path source = VerifiedCopy.destination(input, file.relativePath(), false);
         String hash = VerifiedCopy.sourceHash(input, file);
         var result = measure(tools.resolve(NativeTools.Tool.FFMPEG.executable),
-                tools.resolve(NativeTools.Tool.FFPROBE.executable), source, temporary.getParent(), profile, temporary);
+                tools.resolve(NativeTools.Tool.FFPROBE.executable), source, temporary.getParent(), profile, temporary, progress);
         if (result.isEmpty()) {
             return Optional.empty();
         }
@@ -52,12 +52,14 @@ final class VideoCalibration {
     }
 
     private static Optional<Measured> measure(Path ffmpeg, Path ffprobe, Path input, Path work,
-                                               CompressionSettings.VideoQuality profile, Path prepared) throws IOException {
+                                               CompressionSettings.VideoQuality profile, Path prepared,
+                                               java.util.function.Consumer<String> progress) throws IOException {
         var choices = VideoQualityGate.crfs(profile);
         if (choices.isEmpty() || !VideoProbe.supportedName(input)) {
             return Optional.empty();
         }
         String sourceHash = VerifiedCopy.hash(input);
+        progress.accept("video_probe");
         var fields = VideoProbe.readReport(ffprobe, input, work);
         var proposed = VideoProbe.classify(fields, false);
         if (proposed.isEmpty()) {
@@ -81,7 +83,9 @@ final class VideoCalibration {
         try (var scratch = new Scratch(work)) {
             var sampleBytes = new TreeMap<Integer, Long>();
             choices.forEach(crf -> sampleBytes.put(crf, 0L));
-            for (var sample : samples) {
+            for (int i = 0; i < samples.size(); i++) {
+                var sample = samples.get(i);
+                progress.accept("video_sample_" + (i + 1) + "/" + samples.size());
                 Path reference = scratch.path.resolve("reference.mkv");
                 Path candidate = scratch.path.resolve("sample.mp4");
                 boolean fullRange = "pc".equals(fields.get("streams.stream." + stream.videoTrack() + ".color_range"));
@@ -102,7 +106,7 @@ final class VideoCalibration {
                 }
             }
             int crf = sampleBytes.entrySet().stream().min(Comparator.comparingLong(Map.Entry::getValue)).orElseThrow().getKey();
-            var first = full(ffmpeg, ffprobe, input, scratch.path, crf, fields, stream);
+            var first = full(ffmpeg, ffprobe, input, scratch.path, crf, fields, stream, progress);
             if (first.accepted()) {
                 requireSameSource(input, sourceHash);
                 retainCandidate(scratch.path, prepared);
@@ -110,7 +114,7 @@ final class VideoCalibration {
             }
             var retry = sampleBytes.lowerKey(crf);
             if (retry != null && !VideoQualityGate.passesVmaf(first.scores())) {
-                var second = full(ffmpeg, ffprobe, input, scratch.path, retry, fields, stream);
+                var second = full(ffmpeg, ffprobe, input, scratch.path, retry, fields, stream, progress);
                 if (second.accepted()) {
                     requireSameSource(input, sourceHash);
                     retainCandidate(scratch.path, prepared);
@@ -159,10 +163,13 @@ final class VideoCalibration {
     }
 
     private static VideoVerification.Measured full(Path ffmpeg, Path ffprobe, Path input, Path work, int crf,
-                                                    Map<String, String> fields, VideoProbe.Candidate stream) throws IOException {
+                                                    Map<String, String> fields, VideoProbe.Candidate stream,
+                                                    java.util.function.Consumer<String> progress) throws IOException {
         Path candidate = work.resolve("full.mp4");
         Files.deleteIfExists(candidate);
+        progress.accept("video_full_" + crf);
         encode(ffmpeg, input, candidate, work, crf, fields, stream, false);
+        progress.accept("video_verify");
         return VideoVerification.verify(ffmpeg, ffprobe, input, candidate, work);
     }
 

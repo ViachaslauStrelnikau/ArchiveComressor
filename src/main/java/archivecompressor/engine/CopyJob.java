@@ -427,10 +427,10 @@ public final class CopyJob {
             VerifiedCopy.requirePublishTarget(target, overwrite);
             String note = videoCopyReason;
             if (encodeVideo) {
-                events.accept(new JobEvent.Progress(jobId, task.ordinal(), task.file().relativePath(), "video_encoding", 0));
                 try {
                     var result = VideoCalibration.prepare(NativeTools.configuredDirectory(), roots.input(), task.file(),
-                            temporary, compression.videoQuality());
+                            temporary, compression.videoQuality(), stageName -> events.accept(
+                                    new JobEvent.Progress(jobId, task.ordinal(), task.file().relativePath(), stageName, 0)));
                     if (result.isPresent()) {
                         var candidate = result.orElseThrow();
                         return new Staging(task, candidate.sha256(), candidate.bytes(), reservedBytes, null, true,
