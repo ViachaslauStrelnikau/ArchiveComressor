@@ -194,7 +194,7 @@ public final class CopyJob {
             if (pending == null) {
                 pending = drain(journal, roots, stage, jobs, cancellation, stored.jobId(),
                         LosslessImage.configured(stored.tools()), NativeTools.jpegProfile(stored.tools()),
-                        stored.compression(), overwrite);
+                        stored.compression(), NativeTools.videoAvailable(stored.tools()), overwrite);
             }
             var latest = JobJournal.read(workspace);
             JobReport.write(workspace, connection, stored.engineVersion());
@@ -237,7 +237,8 @@ public final class CopyJob {
     }
 
     private String drain(JournalTasks journal, ArchivePaths roots, Path stage, Parallelism jobs, Cancellation cancellation,
-                         String jobId, LosslessImage images, JpegCalibration jpegProfile, CompressionSettings compression, boolean overwrite)
+                         String jobId, LosslessImage images, JpegCalibration jpegProfile, CompressionSettings compression,
+                         boolean videoAvailable, boolean overwrite)
             throws IOException, SQLException {
         int limit = jobs.workers(4L * 1024 * 1024);
         var imageMemory = ImageMemoryBudget.system();
@@ -247,6 +248,7 @@ public final class CopyJob {
         ImageWork pendingImage = null;
         boolean waitingForMemory = false;
         boolean pausing = false;
+        boolean videoInFlight = false;
         try (var pool = Executors.newFixedThreadPool(limit)) {
             var results = new ExecutorCompletionService<Staging>(pool);
             while (!cancellation.stopped()) {
@@ -255,7 +257,7 @@ public final class CopyJob {
                     pausing = true;
                     pausing(journal, jobId);
                 }
-                while (!pausing && !cancellation.stopped() && active < limit) {
+                while (!pausing && !cancellation.stopped() && !videoInFlight && active < limit) {
                     if (journal.pauseRequested()) {
                         pausing = true;
                         pausing(journal, jobId);
@@ -267,6 +269,13 @@ public final class CopyJob {
                         break;
                     }
                     var task = eligible.getFirst();
+                    String videoCopyReason = videoCopyReason(task.file(), compression.videoQuality(), videoAvailable,
+                            available / 3);
+                    boolean encodeVideo = task.file().category() == ArchivePlan.Category.VIDEO
+                            && compression.videoQuality() != CompressionSettings.VideoQuality.ORIGINAL && videoCopyReason == null;
+                    if (encodeVideo && active > 0) {
+                        break;
+                    }
                     boolean useJpegProfile = jpegProfile != null && compression.jpegQuality().isPresent()
                             && task.file().category() == ArchivePlan.Category.JPEG;
                     boolean optimize = (useJpegProfile || images.available(task.file().category()))
@@ -286,9 +295,11 @@ public final class CopyJob {
                     journal.update(task, "staging", null, null);
                     var claimed = new JournalTasks.Task(task.ordinal(), task.file(), "staging", null);
                     var imageWork = image;
-                    long stagedBytes = imageWork != null && imageWork.cost() != null ? task.file().size() * 3 : task.file().size();
+                    long stagedBytes = encodeVideo || imageWork != null && imageWork.cost() != null
+                            ? task.file().size() * 3 : task.file().size();
                     results.submit(() -> prepare(roots, stage, claimed, images, imageWork, useJpegProfile ? jpegProfile : null,
-                            compression, stagedBytes, jobId, overwrite));
+                            compression, stagedBytes, jobId, overwrite, encodeVideo, videoCopyReason));
+                    videoInFlight = encodeVideo;
                     active++;
                     reserved += stagedBytes;
                     waitingForMemory = false;
@@ -323,6 +334,7 @@ public final class CopyJob {
                     if (ready != null && !cancellation.stopped()) {
                         Staging result = ready.get();
                         active--;
+                        videoInFlight = false;
                         if (result.memoryCost() != null) {
                             imageMemory.release(result.memoryCost());
                         }
@@ -389,9 +401,23 @@ public final class CopyJob {
         }
     }
 
+    static String videoCopyReason(ArchivePlan.FileTask file, CompressionSettings.VideoQuality profile, boolean tools,
+                                  long availableForSource) {
+        if (file.category() != ArchivePlan.Category.VIDEO || profile == CompressionSettings.VideoQuality.ORIGINAL) {
+            return null;
+        }
+        if (!file.relativePath().toString().toLowerCase(java.util.Locale.ROOT).endsWith(".mp4")) {
+            return "video_unsupported_container";
+        }
+        if (!tools) {
+            return "video_tool_unavailable";
+        }
+        return file.size() > availableForSource ? "video_insufficient_temporary_space" : null;
+    }
+
     private Staging prepare(ArchivePaths roots, Path stage, JournalTasks.Task task, LosslessImage images,
                             ImageWork image, JpegCalibration jpegProfile, CompressionSettings compression,
-                            long reservedBytes, String jobId, boolean overwrite) {
+                            long reservedBytes, String jobId, boolean overwrite, boolean encodeVideo, String videoCopyReason) {
         Path temporary = part(stage, task);
         var memoryCost = image == null ? null : image.cost();
         try {
@@ -399,7 +425,25 @@ public final class CopyJob {
             removePart(temporary);
             Path target = VerifiedCopy.destination(roots.output(), task.file().outputPath(), false);
             VerifiedCopy.requirePublishTarget(target, overwrite);
-            String note = null;
+            String note = videoCopyReason;
+            if (encodeVideo) {
+                events.accept(new JobEvent.Progress(jobId, task.ordinal(), task.file().relativePath(), "video_encoding", 0));
+                try {
+                    var result = VideoCalibration.prepare(NativeTools.configuredDirectory(), roots.input(), task.file(),
+                            temporary, compression.videoQuality());
+                    if (result.isPresent()) {
+                        var candidate = result.orElseThrow();
+                        return new Staging(task, candidate.sha256(), candidate.bytes(), reservedBytes, null, true,
+                                "video_hevc_verified", null);
+                    }
+                    note = "video_candidate_rejected";
+                } catch (InterruptedIOException ex) {
+                    throw ex;
+                } catch (IOException ex) {
+                    note = ex instanceof VerifiedCopy.CopyFailure ? errorCode(ex) : "video_processing_failed";
+                    removePart(temporary);
+                }
+            }
             boolean jpeg = task.file().category() == ArchivePlan.Category.JPEG;
             if (jpeg || task.file().category() == ArchivePlan.Category.PNG) {
                 if (memoryCost != null) {

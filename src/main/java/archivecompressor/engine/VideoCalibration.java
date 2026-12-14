@@ -3,6 +3,7 @@ package archivecompressor.engine;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.channels.FileChannel;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -24,6 +25,34 @@ final class VideoCalibration {
 
     static Optional<Measured> measure(Path ffmpeg, Path ffprobe, Path input, Path work, CompressionSettings.VideoQuality profile)
             throws IOException {
+        return measure(ffmpeg, ffprobe, input, work, profile, null);
+    }
+
+    static Optional<CandidateFile> prepare(Path tools, Path input, ArchivePlan.FileTask file, Path temporary,
+                                           CompressionSettings.VideoQuality profile) throws IOException {
+        Path source = VerifiedCopy.destination(input, file.relativePath(), false);
+        String hash = VerifiedCopy.sourceHash(input, file);
+        var result = measure(tools.resolve(NativeTools.Tool.FFMPEG.executable),
+                tools.resolve(NativeTools.Tool.FFPROBE.executable), source, temporary.getParent(), profile, temporary);
+        if (result.isEmpty()) {
+            return Optional.empty();
+        }
+        if (!hash.equals(VerifiedCopy.sourceHash(input, file))) {
+            throw new VerifiedCopy.CopyFailure("source_changed", source);
+        }
+        Files.setLastModifiedTime(temporary, file.modified());
+        try (var stored = FileChannel.open(temporary, java.nio.file.StandardOpenOption.WRITE, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            stored.force(true);
+        }
+        var verified = CandidateFile.inspect(temporary);
+        if (verified.bytes() != result.orElseThrow().verification().resultBytes()) {
+            throw new VerifiedCopy.CopyFailure("candidate_changed", temporary);
+        }
+        return Optional.of(verified);
+    }
+
+    private static Optional<Measured> measure(Path ffmpeg, Path ffprobe, Path input, Path work,
+                                               CompressionSettings.VideoQuality profile, Path prepared) throws IOException {
         var choices = VideoQualityGate.crfs(profile);
         if (choices.isEmpty() || !VideoProbe.supportedName(input)) {
             return Optional.empty();
@@ -32,6 +61,9 @@ final class VideoCalibration {
         var fields = VideoProbe.readReport(ffprobe, input, work);
         var proposed = VideoProbe.classify(fields, false);
         if (proposed.isEmpty()) {
+            if (prepared != null) {
+                throw new VerifiedCopy.CopyFailure("video_unsupported_source", input);
+            }
             return Optional.empty();
         }
         var stream = proposed.orElseThrow();
@@ -73,6 +105,7 @@ final class VideoCalibration {
             var first = full(ffmpeg, ffprobe, input, scratch.path, crf, fields, stream);
             if (first.accepted()) {
                 requireSameSource(input, sourceHash);
+                retainCandidate(scratch.path, prepared);
                 return Optional.of(new Measured(crf, first));
             }
             var retry = sampleBytes.lowerKey(crf);
@@ -80,10 +113,17 @@ final class VideoCalibration {
                 var second = full(ffmpeg, ffprobe, input, scratch.path, retry, fields, stream);
                 if (second.accepted()) {
                     requireSameSource(input, sourceHash);
+                    retainCandidate(scratch.path, prepared);
                     return Optional.of(new Measured(retry, second));
                 }
             }
             return Optional.empty();
+        }
+    }
+
+    private static void retainCandidate(Path work, Path prepared) throws IOException {
+        if (prepared != null) {
+            Files.move(work.resolve("full.mp4"), prepared);
         }
     }
 
@@ -121,12 +161,9 @@ final class VideoCalibration {
     private static VideoVerification.Measured full(Path ffmpeg, Path ffprobe, Path input, Path work, int crf,
                                                     Map<String, String> fields, VideoProbe.Candidate stream) throws IOException {
         Path candidate = work.resolve("full.mp4");
-        try {
-            encode(ffmpeg, input, candidate, work, crf, fields, stream, false);
-            return VideoVerification.verify(ffmpeg, ffprobe, input, candidate, work);
-        } finally {
-            Files.deleteIfExists(candidate);
-        }
+        Files.deleteIfExists(candidate);
+        encode(ffmpeg, input, candidate, work, crf, fields, stream, false);
+        return VideoVerification.verify(ffmpeg, ffprobe, input, candidate, work);
     }
 
     private static void encode(Path ffmpeg, Path input, Path output, Path work, int crf, Map<String, String> fields,

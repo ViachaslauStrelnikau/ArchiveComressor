@@ -40,6 +40,8 @@ final class JobReport {
                                          THEN (SELECT version FROM tool WHERE name = 'jpegtran')
                                      WHEN task.state = 'optimized' AND task.category = 'PNG'
                                          THEN (SELECT version FROM tool WHERE name = 'oxipng')
+                                     WHEN task.state = 'optimized' AND task.category = 'VIDEO'
+                                         THEN (SELECT version FROM tool WHERE name = 'ffmpeg')
                                      END AS tool_version, task.result_bytes AS file_bytes
                          FROM task LEFT JOIN zip_group archive ON archive.id = task.archive_ref AND task.state = 'archived'
                          UNION ALL

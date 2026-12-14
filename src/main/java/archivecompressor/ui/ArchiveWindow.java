@@ -578,6 +578,7 @@ final class ArchiveWindow extends JFrame {
             case "packing_zip" -> "Создание ZIP";
             case "checking_zip" -> "Проверка ZIP";
             case "jpeg_prepare" -> "Подготовка JPEG";
+            case "video_encoding" -> "Кодирование и проверка видео";
             case "jpeg_verify_output" -> "Проверка JPEG перед записью";
             case "image_prepare_lossless" -> "Подготовка изображения";
             case "jpeg_encode_lossless" -> "JPEG без потерь";
@@ -678,7 +679,7 @@ final class ArchiveWindow extends JFrame {
         quality.setEnabled(editable && !unfinished && images.getSelectedIndex() == 0);
         progressive.setEnabled(editable && !unfinished);
         notice.setText(images.getSelectedIndex() == 0 || video.getSelectedIndex() != 0
-                ? "JPEG кодируется с выбранным качеством. Видео копируется." : " ");
+                ? "JPEG кодируется с выбранным качеством." : " ");
         analyze.setEnabled(editable && !unfinished && !input.getText().isBlank() && !output.getText().isBlank());
         start.setEnabled(editable && !unfinished && plan != null);
         boolean waitingForPause = pausePending || saved != null && saved.writerActive() && saved.snapshot().pauseRequested();
