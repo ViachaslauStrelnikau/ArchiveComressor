@@ -16,15 +16,6 @@ final class VideoQualityGate {
 
     private VideoQualityGate() {}
 
-    static List<Integer> crfs(CompressionSettings.VideoQuality profile) {
-        return switch (profile) {
-            case ORIGINAL -> List.of();
-            case MAXIMUM -> List.of(14, 16, 18);
-            case HIGH -> List.of(16, 18, 20);
-            case COMPACT -> List.of(19, 21, 23);
-        };
-    }
-
     static boolean passes(long sourceBytes, long resultBytes, Scores scores) {
         // floor(source * 0.85), computed without multiplying the full source size.
         long maximum = sourceBytes / 100 * 85 + sourceBytes % 100 * 85 / 100;
@@ -34,7 +25,7 @@ final class VideoQualityGate {
 
     static boolean passesVmaf(Scores scores) {
         return valid(scores.mean()) && valid(scores.percentile05())
-                && scores.mean() >= 95 && scores.percentile05() >= 90;
+                && scores.mean() >= 90 && scores.percentile05() >= 90;
     }
 
     static Scores read(Path log, int frames) throws IOException {

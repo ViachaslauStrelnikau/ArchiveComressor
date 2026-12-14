@@ -60,8 +60,7 @@ final class ArchiveWindow extends JFrame {
     private final JComboBox<String> images = new JComboBox<>(new String[]{"Качество JPEG", LOSSLESS});
     private final JSpinner quality = new JSpinner(new SpinnerNumberModel(80, 70, 100, 1));
     private final JCheckBox progressive = new JCheckBox("Прогрессивный", true);
-    private final JComboBox<String> video = new JComboBox<>(new String[]{"Сохранить оригинал", "Максимальное качество",
-            "Высокое качество", "Меньший размер"});
+    private final JComboBox<String> video = new JComboBox<>(new String[]{"Сохранить оригинал", "HEVC · CRF 16"});
     private final JTextField jobs = new JTextField(AUTO, 5);
     private final JButton analyze = new JButton("Анализировать");
     private final JButton start = new JButton("Начать");
@@ -304,7 +303,7 @@ final class ArchiveWindow extends JFrame {
         }
         return new DesktopSettings(input.getText(), output.getText(),
                 new CompressionSettings(images.getSelectedIndex() == 1 ? OptionalInt.empty() : OptionalInt.of((int) quality.getValue()),
-                        VideoQuality.values()[video.getSelectedIndex()], progressive.isSelected()),
+                        video.getSelectedIndex() == 0 ? VideoQuality.ORIGINAL : VideoQuality.HIGH, progressive.isSelected()),
                 DesktopSettings.parallelism(jobs.getText()));
     }
 
@@ -593,9 +592,6 @@ final class ArchiveWindow extends JFrame {
                 if (stage.startsWith("jpeg_quality_")) {
                     yield "Проверка качества · " + stage.substring("jpeg_quality_".length());
                 }
-                if (stage.startsWith("video_sample_")) {
-                    yield "Подбор качества · фрагмент " + stage.substring("video_sample_".length());
-                }
                 if (stage.startsWith("video_full_")) {
                     yield "Кодирование всего видео · CRF " + stage.substring("video_full_".length());
                 }
@@ -726,7 +722,7 @@ final class ArchiveWindow extends JFrame {
             images.setSelectedIndex(settings.compression().jpegQuality().isPresent() ? 0 : 1);
             quality.setValue(settings.compression().jpegQuality().orElse(80));
             progressive.setSelected(settings.compression().jpegProgressive());
-            video.setSelectedIndex(settings.compression().videoQuality().ordinal());
+            video.setSelectedIndex(settings.compression().videoQuality() == VideoQuality.ORIGINAL ? 0 : 1);
             jobs.setText(settings.jobs().limit().isPresent() ? Integer.toString(settings.jobs().limit().getAsInt()) : AUTO);
         } finally {
             restoring = false;
