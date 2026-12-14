@@ -7,7 +7,7 @@ if errorlevel 1 (
     popd
     exit /b 1
 )
-pwsh.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\build-local.ps1" -SkipTests
+pwsh.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\build-local.ps1" -SkipTests -RequireVideo
 set "build_result=%ERRORLEVEL%"
 popd
 if not "%build_result%"=="0" echo Build failed with exit code %build_result%.

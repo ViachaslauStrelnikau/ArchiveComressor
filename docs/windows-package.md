@@ -6,7 +6,7 @@
 
 ## Сборка
 
-Для локальной сборки запустите `build-exe.cmd`. Для сборки без запуска тестов используйте `build-exe-notests.cmd`. Готовый `ArchiveCompress.exe` и его SHA-256 сохраняются рядом с командными файлами. Для сборки нужны PowerShell 7, Maven, GitHub CLI и 7-Zip. Зависимости скачиваются и проверяются по SHA-256, загрузки повторно используются между сборками.
+Для локальной сборки запустите `build-exe.cmd`. Для сборки без запуска тестов используйте `build-exe-notests.cmd`. Готовый `ArchiveCompress.exe` и его SHA-256 сохраняются рядом с командными файлами. Если Windows запрещает заменить существующий EXE, новый файл получает имя `ArchiveCompress-build-*.exe` в той же папке. Для сборки нужны PowerShell 7, Maven, GitHub CLI и 7-Zip. Зависимости скачиваются и проверяются по SHA-256, загрузки повторно используются между сборками.
 
 ```powershell
 mvn verify
@@ -25,7 +25,7 @@ Workflow `Release Windows EXE` запускается после изменен�
 
 ## Локальный EXE с видео
 
-Укажите распакованный статический комплект FFmpeg для Windows x64. В корне комплекта нужен `LICENSE.txt`, в каталоге `bin` — `ffmpeg.exe` и `ffprobe.exe` одной версии. Сборка FFmpeg должна включать `libx265` и `libvmaf`.
+Оба командных файла требуют статический комплект FFmpeg для Windows x64. Распакуйте его в `tools/ffmpeg` рядом со скриптами сборки или укажите другой путь через `ARCHIVE_COMPRESS_VIDEO_KIT`. В корне комплекта нужен `LICENSE.txt`, в каталоге `bin` — `ffmpeg.exe` и `ffprobe.exe` одной версии. Сборка FFmpeg должна включать `libx265` и `libvmaf`.
 
 ```powershell
 $env:ARCHIVE_COMPRESS_VIDEO_KIT = 'C:/Builds/ffmpeg-win64-gpl'

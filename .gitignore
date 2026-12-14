@@ -1,5 +1,8 @@
 /target/
+/tools/ffmpeg/
 /ArchiveCompress.exe
 /ArchiveCompress.exe.sha256
+/ArchiveCompress-build-*.exe
+/ArchiveCompress-build-*.exe.sha256
 /.ArchiveCompress-*.tmp
 /.ArchiveCompress-*.tmp.sha256
