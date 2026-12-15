@@ -248,7 +248,12 @@ public final class CopyJob {
         ImageWork pendingImage = null;
         boolean waitingForMemory = false;
         boolean pausing = false;
-        boolean videoInFlight = false;
+        int videoBatchLimit = 0;
+        int videoCpu = Parallelism.videoThreads(Runtime.getRuntime().availableProcessors());
+        var os = java.lang.management.ManagementFactory.getOperatingSystemMXBean();
+        var memory = os instanceof com.sun.management.OperatingSystemMXBean nativeOs ? nativeOs : null;
+        long checkedVideoOrdinal = 0;
+        boolean shareVideo = false;
         try (var pool = Executors.newFixedThreadPool(limit)) {
             var results = new ExecutorCompletionService<Staging>(pool);
             while (!cancellation.stopped()) {
@@ -257,7 +262,7 @@ public final class CopyJob {
                     pausing = true;
                     pausing(journal, jobId);
                 }
-                while (!pausing && !cancellation.stopped() && !videoInFlight && active < limit) {
+                while (!pausing && !cancellation.stopped() && active < limit) {
                     if (journal.pauseRequested()) {
                         pausing = true;
                         pausing(journal, jobId);
@@ -273,8 +278,22 @@ public final class CopyJob {
                             available / 3);
                     boolean encodeVideo = task.file().category() == ArchivePlan.Category.VIDEO
                             && compression.videoQuality() != CompressionSettings.VideoQuality.ORIGINAL && videoCopyReason == null;
-                    if (encodeVideo && active > 0) {
+                    if (active > 0 && (encodeVideo != (videoBatchLimit > 0) || encodeVideo && active >= videoBatchLimit)) {
                         break;
+                    }
+                    if (encodeVideo) {
+                        int slots = Parallelism.videoSlots(limit, videoCpu, memory == null ? 0 : memory.getFreeMemorySize());
+                        if (slots == 2 && checkedVideoOrdinal != task.ordinal()) {
+                            shareVideo = canShareVideo(roots, stage, task.file());
+                            checkedVideoOrdinal = task.ordinal();
+                        }
+                        boolean canShare = slots == 2 && shareVideo;
+                        if (active > 0 && !canShare) {
+                            break;
+                        }
+                        if (active == 0) {
+                            videoBatchLimit = canShare ? 2 : 1;
+                        }
                     }
                     boolean useJpegProfile = compression.compressImages() && jpegProfile != null && compression.jpegQuality().isPresent()
                             && task.file().category() == ArchivePlan.Category.JPEG;
@@ -297,9 +316,9 @@ public final class CopyJob {
                     var imageWork = image;
                     long stagedBytes = encodeVideo || imageWork != null && imageWork.cost() != null
                             ? task.file().size() * 3 : task.file().size();
+                    int taskVideoCpu = encodeVideo ? videoCpu / videoBatchLimit : 0;
                     results.submit(() -> prepare(roots, stage, claimed, images, imageWork, useJpegProfile ? jpegProfile : null,
-                            compression, stagedBytes, jobId, overwrite, encodeVideo, videoCopyReason));
-                    videoInFlight = encodeVideo;
+                            compression, stagedBytes, jobId, overwrite, encodeVideo, videoCopyReason, taskVideoCpu));
                     active++;
                     reserved += stagedBytes;
                     waitingForMemory = false;
@@ -334,7 +353,9 @@ public final class CopyJob {
                     if (ready != null && !cancellation.stopped()) {
                         Staging result = ready.get();
                         active--;
-                        videoInFlight = false;
+                        if (active == 0) {
+                            videoBatchLimit = 0;
+                        }
                         if (result.memoryCost() != null) {
                             imageMemory.release(result.memoryCost());
                         }
@@ -401,6 +422,20 @@ public final class CopyJob {
         }
     }
 
+    private static boolean canShareVideo(ArchivePaths roots, Path work, ArchivePlan.FileTask file) throws IOException {
+        try {
+            var probe = NativeTools.configuredDirectory().resolve(NativeTools.Tool.FFPROBE.executable);
+            var input = VerifiedCopy.destination(roots.input(), file.relativePath(), false);
+            return VideoProbe.inspect(probe, input, work)
+                    .filter(stream -> (long) stream.width() * stream.height() <= 1920L * 1080)
+                    .isPresent();
+        } catch (InterruptedIOException ex) {
+            throw ex;
+        } catch (IOException ex) {
+            return false;
+        }
+    }
+
     static String videoCopyReason(ArchivePlan.FileTask file, CompressionSettings.VideoQuality profile, boolean tools,
                                   long availableForSource) {
         if (file.category() != ArchivePlan.Category.VIDEO || profile == CompressionSettings.VideoQuality.ORIGINAL) {
@@ -417,7 +452,7 @@ public final class CopyJob {
 
     private Staging prepare(ArchivePaths roots, Path stage, JournalTasks.Task task, LosslessImage images,
                             ImageWork image, JpegCalibration jpegProfile, CompressionSettings compression,
-                            long reservedBytes, String jobId, boolean overwrite, boolean encodeVideo, String videoCopyReason) {
+                            long reservedBytes, String jobId, boolean overwrite, boolean encodeVideo, String videoCopyReason, int videoCpu) {
         Path temporary = part(stage, task);
         var memoryCost = image == null ? null : image.cost();
         try {
@@ -429,7 +464,7 @@ public final class CopyJob {
             if (encodeVideo) {
                 try {
                     var result = VideoCalibration.prepare(NativeTools.configuredDirectory(), roots.input(), task.file(),
-                            temporary, compression.videoQuality(), stageName -> events.accept(
+                            temporary, compression.videoQuality(), videoCpu, stageName -> events.accept(
                                     new JobEvent.Progress(jobId, task.ordinal(), task.file().relativePath(), stageName, 0)));
                     if (result.isPresent()) {
                         var candidate = result.orElseThrow();

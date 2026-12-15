@@ -23,15 +23,15 @@ final class VideoCalibration {
 
     static Optional<Measured> measure(Path ffmpeg, Path ffprobe, Path input, Path work, CompressionSettings.VideoQuality profile)
             throws IOException {
-        return measure(ffmpeg, ffprobe, input, work, profile, null, ignored -> {});
+        return measure(ffmpeg, ffprobe, input, work, profile, null, Parallelism.videoThreads(Runtime.getRuntime().availableProcessors()), ignored -> {});
     }
 
     static Optional<CandidateFile> prepare(Path tools, Path input, ArchivePlan.FileTask file, Path temporary,
-                                           CompressionSettings.VideoQuality profile, java.util.function.Consumer<String> progress) throws IOException {
+                                           CompressionSettings.VideoQuality profile, int cpu, java.util.function.Consumer<String> progress) throws IOException {
         Path source = VerifiedCopy.destination(input, file.relativePath(), false);
         String hash = VerifiedCopy.sourceHash(input, file);
         var result = measure(tools.resolve(NativeTools.Tool.FFMPEG.executable),
-                tools.resolve(NativeTools.Tool.FFPROBE.executable), source, temporary.getParent(), profile, temporary, progress);
+                tools.resolve(NativeTools.Tool.FFPROBE.executable), source, temporary.getParent(), profile, temporary, cpu, progress);
         if (result.isEmpty()) {
             return Optional.empty();
         }
@@ -50,7 +50,7 @@ final class VideoCalibration {
     }
 
     private static Optional<Measured> measure(Path ffmpeg, Path ffprobe, Path input, Path work,
-                                               CompressionSettings.VideoQuality profile, Path prepared,
+                                               CompressionSettings.VideoQuality profile, Path prepared, int cpu,
                                                java.util.function.Consumer<String> progress) throws IOException {
         if (profile == CompressionSettings.VideoQuality.ORIGINAL || !VideoProbe.supportedName(input)) {
             return Optional.empty();
@@ -66,7 +66,6 @@ final class VideoCalibration {
             return Optional.empty();
         }
         var stream = proposed.orElseThrow();
-        int cpu = Parallelism.videoThreads(Runtime.getRuntime().availableProcessors());
         var timeline = VideoTimeline.inspect(ffprobe, input, work, stream, cpu);
         if (timeline.isEmpty()) {
             throw new VerifiedCopy.CopyFailure("video_unsupported_timeline", input);

@@ -19,6 +19,10 @@ public record Parallelism(OptionalInt limit) {
         return Math.max(1, processors - 1);
     }
 
+    static int videoSlots(int workers, int cpu, long freeBytes) {
+        return workers >= 2 && cpu >= 8 && freeBytes >= 6L * 1024 * 1024 * 1024 ? 2 : 1;
+    }
+
     int workers(int processors, long heap, long memoryPerWorker) {
         int cpu = Math.min(videoThreads(processors), limit.orElse(Integer.MAX_VALUE));
         return (int) Math.min(cpu, Math.max(1, heap / memoryPerWorker));

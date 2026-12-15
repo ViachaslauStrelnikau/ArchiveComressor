@@ -11,6 +11,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ParallelismTest {
     @Test
+    void allowsTwoVideoJobsOnlyWithEnoughMemoryAndCpu() {
+        long sixGiB = 6L * 1024 * 1024 * 1024;
+        assertEquals(2, Parallelism.videoSlots(2, 23, sixGiB));
+        assertEquals(1, Parallelism.videoSlots(1, 23, sixGiB));
+        assertEquals(1, Parallelism.videoSlots(2, 7, sixGiB));
+        assertEquals(1, Parallelism.videoSlots(2, 23, sixGiB - 1));
+    }
+
+    @Test
     void leavesOneLogicalProcessorFreeForVideo() {
         assertEquals(1, Parallelism.videoThreads(1));
         assertEquals(1, Parallelism.videoThreads(2));
