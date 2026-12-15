@@ -22,10 +22,10 @@ final class VideoTimeline {
 
     private VideoTimeline() {}
 
-    static Optional<Measured> inspect(Path ffprobe, Path input, Path work, VideoProbe.Candidate stream) throws IOException {
+    static Optional<Measured> inspect(Path ffprobe, Path input, Path work, VideoProbe.Candidate stream, int cpu) throws IOException {
         Path timestamps = Files.createTempFile(work, "frame-times-", ".txt");
         try {
-            var result = ToolProcess.run(ffprobe, List.of("-v", "error", "-select_streams", Integer.toString(stream.videoTrack()),
+            var result = ToolProcess.run(ffprobe, List.of("-v", "error", "-threads", Integer.toString(cpu), "-select_streams", Integer.toString(stream.videoTrack()),
                     "-show_frames", "-show_entries", "frame=best_effort_timestamp,interlaced_frame:frame_side_data=",
                     "-of", "compact=p=0:nk=0", "-o", timestamps.toString(), input.toString()), work, Duration.ofHours(2));
             if (result.exitCode() != 0 || !result.stderr().text().isBlank()) {

@@ -12,7 +12,7 @@ import java.util.Optional;
 
 final class VideoCalibration {
     private static final Duration TIMEOUT = Duration.ofHours(2);
-    private static final List<String> FFMPEG = List.of("-v", "error", "-nostdin", "-xerror", "-threads", "4");
+    private static final List<String> FFMPEG = List.of("-v", "error", "-nostdin", "-xerror");
     private static final Map<String, String> COLOR_OPTIONS = Map.of("color_range", "-color_range",
             "color_space", "-colorspace", "color_transfer", "-color_trc", "color_primaries", "-color_primaries");
 
@@ -66,7 +66,8 @@ final class VideoCalibration {
             return Optional.empty();
         }
         var stream = proposed.orElseThrow();
-        var timeline = VideoTimeline.inspect(ffprobe, input, work, stream);
+        int cpu = Parallelism.videoThreads(Runtime.getRuntime().availableProcessors());
+        var timeline = VideoTimeline.inspect(ffprobe, input, work, stream, cpu);
         if (timeline.isEmpty()) {
             throw new VerifiedCopy.CopyFailure("video_unsupported_timeline", input);
         }
@@ -74,7 +75,7 @@ final class VideoCalibration {
             throw new VerifiedCopy.CopyFailure("video_insufficient_temporary_space", input);
         }
         try (var scratch = new Scratch(work)) {
-            var result = full(ffmpeg, ffprobe, input, scratch.path, CRF, fields, stream, progress);
+            var result = full(ffmpeg, ffprobe, input, scratch.path, CRF, fields, stream, cpu, progress);
             if (result.accepted()) {
                 requireSameSource(input, sourceHash);
                 retainCandidate(scratch.path, prepared);
@@ -97,19 +98,25 @@ final class VideoCalibration {
     }
 
     private static VideoVerification.Measured full(Path ffmpeg, Path ffprobe, Path input, Path work, int crf,
-                                                    Map<String, String> fields, VideoProbe.Candidate stream,
+                                                    Map<String, String> fields, VideoProbe.Candidate stream, int cpu,
                                                     java.util.function.Consumer<String> progress) throws IOException {
         Path candidate = work.resolve("full.mp4");
         Files.deleteIfExists(candidate);
         progress.accept("video_full_" + crf);
-        encode(ffmpeg, input, candidate, work, crf, fields, stream);
+        encode(ffmpeg, input, candidate, work, crf, fields, stream, cpu);
+        if (!VideoQualityGate.savesEnough(Files.size(input), Files.size(candidate))) {
+            throw new VerifiedCopy.CopyFailure("video_no_savings", input);
+        }
         progress.accept("video_verify");
-        return VideoVerification.verify(ffmpeg, ffprobe, input, candidate, work);
+        return VideoVerification.verify(ffmpeg, ffprobe, input, candidate, work, cpu);
     }
 
     private static void encode(Path ffmpeg, Path input, Path output, Path work, int crf, Map<String, String> fields,
-                               VideoProbe.Candidate stream) throws IOException {
-        var args = new ArrayList<>(List.of("-i", input.toString()));
+                               VideoProbe.Candidate stream, int cpu) throws IOException {
+        int decodeThreads = Math.max(1, cpu / 4);
+        int frameThreads = Math.min(4, Math.max(1, cpu / 4));
+        int pool = Math.max(1, cpu - decodeThreads - frameThreads);
+        var args = new ArrayList<>(List.of("-threads", Integer.toString(decodeThreads), "-i", input.toString()));
         for (int track : stream.mediaTracks()) {
             args.addAll(List.of("-map", "0:" + track));
         }
@@ -117,8 +124,8 @@ final class VideoCalibration {
         if (!Integer.toString(stream.mediaTracks().size()).equals(fields.get("format.nb_streams"))) {
             args.addAll(List.of("-movflags", "use_metadata_tags"));
         }
-        args.addAll(List.of("-c:v", "libx265", "-preset", "slow", "-crf", Integer.toString(crf), "-threads:v", "4",
-                "-x265-params", "pools=4:frame-threads=2:log-level=error", "-fps_mode", "passthrough", "-tag:v", "hvc1"));
+        args.addAll(List.of("-c:v", "libx265", "-preset", "slow", "-crf", Integer.toString(crf), "-filter_threads", Integer.toString(decodeThreads),
+                "-x265-params", "pools=" + pool + ":frame-threads=" + frameThreads + ":log-level=error", "-fps_mode", "passthrough", "-tag:v", "hvc1"));
         String prefix = "streams.stream." + stream.videoTrack() + ".";
         for (var field : COLOR_OPTIONS.entrySet()) {
             String value = fields.getOrDefault(prefix + field.getKey(), "unknown");

@@ -11,6 +11,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ParallelismTest {
     @Test
+    void leavesOneLogicalProcessorFreeForVideo() {
+        assertEquals(1, Parallelism.videoThreads(1));
+        assertEquals(1, Parallelism.videoThreads(2));
+        assertEquals(23, Parallelism.videoThreads(24));
+    }
+
+    @Test
     void automaticAndExplicitLimitsLeaveOneLogicalProcessorFreeWhenPossible() {
         long mib = 1024 * 1024;
         assertEquals(23, Parallelism.AUTO.workers(24, 1024 * mib, 32 * mib));

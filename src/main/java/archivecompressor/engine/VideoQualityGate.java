@@ -17,10 +17,13 @@ final class VideoQualityGate {
     private VideoQualityGate() {}
 
     static boolean passes(long sourceBytes, long resultBytes, Scores scores) {
+        return savesEnough(sourceBytes, resultBytes) && passesVmaf(scores);
+    }
+
+    static boolean savesEnough(long sourceBytes, long resultBytes) {
         // floor(source * 0.85), computed without multiplying the full source size.
         long maximum = sourceBytes / 100 * 85 + sourceBytes % 100 * 85 / 100;
-        return sourceBytes > 0 && resultBytes > 0 && resultBytes <= maximum
-                && passesVmaf(scores);
+        return sourceBytes > 0 && resultBytes > 0 && resultBytes <= maximum;
     }
 
     static boolean passesVmaf(Scores scores) {

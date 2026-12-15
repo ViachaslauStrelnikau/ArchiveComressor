@@ -15,8 +15,12 @@ public record Parallelism(OptionalInt limit) {
         return workers(Runtime.getRuntime().availableProcessors(), Runtime.getRuntime().maxMemory(), memoryPerWorker);
     }
 
+    static int videoThreads(int processors) {
+        return Math.max(1, processors - 1);
+    }
+
     int workers(int processors, long heap, long memoryPerWorker) {
-        int cpu = Math.min(Math.max(1, processors - 1), limit.orElse(Integer.MAX_VALUE));
+        int cpu = Math.min(videoThreads(processors), limit.orElse(Integer.MAX_VALUE));
         return (int) Math.min(cpu, Math.max(1, heap / memoryPerWorker));
     }
 }

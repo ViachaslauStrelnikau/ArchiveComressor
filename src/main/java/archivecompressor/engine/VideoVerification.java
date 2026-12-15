@@ -35,7 +35,7 @@ final class VideoVerification {
 
     private VideoVerification() {}
 
-    static Measured verify(Path ffmpeg, Path ffprobe, Path input, Path candidate, Path work) throws IOException {
+    static Measured verify(Path ffmpeg, Path ffprobe, Path input, Path candidate, Path work, int cpu) throws IOException {
         var sourceFields = VideoProbe.readReport(ffprobe, input, work);
         var candidateFields = VideoProbe.readReport(ffprobe, candidate, work);
         var source = VideoProbe.classify(sourceFields, false).orElseThrow(() -> failure("video_unsupported_source", input));
@@ -44,8 +44,8 @@ final class VideoVerification {
                 || !matchesMetadata(remap(sourceFields, source), candidateFields, encoded, source.hasTimecode())) {
             throw failure("video_streams_changed", candidate);
         }
-        var sourceTimeline = VideoTimeline.inspect(ffprobe, input, work, source);
-        var encodedTimeline = VideoTimeline.inspect(ffprobe, candidate, work, encoded);
+        var sourceTimeline = VideoTimeline.inspect(ffprobe, input, work, source, cpu);
+        var encodedTimeline = VideoTimeline.inspect(ffprobe, candidate, work, encoded, cpu);
         if (sourceTimeline.isEmpty() || !sourceTimeline.equals(encodedTimeline)) {
             throw failure("video_timeline_changed", candidate);
         }
@@ -59,7 +59,7 @@ final class VideoVerification {
             verifySubtitle(ffprobe, input, source.subtitleTracks().get(i), candidate, encoded.subtitleTracks().get(i), work);
         }
         int frames = sourceTimeline.orElseThrow().frames();
-        return new Measured(frames, Files.size(input), Files.size(candidate), vmaf(ffmpeg, input, candidate, work, frames));
+        return new Measured(frames, Files.size(input), Files.size(candidate), vmaf(ffmpeg, input, candidate, work, frames, cpu));
     }
 
     private static boolean matchesLayout(VideoProbe.Candidate source, VideoProbe.Candidate candidate) {
@@ -196,15 +196,18 @@ final class VideoVerification {
         return checksum;
     }
 
-    static VideoQualityGate.Scores vmaf(Path ffmpeg, Path input, Path candidate, Path work, int frames) throws IOException {
+    static VideoQualityGate.Scores vmaf(Path ffmpeg, Path input, Path candidate, Path work, int frames, int cpu) throws IOException {
         Path scratch = Files.createTempDirectory(work, "vmaf-");
         Path log = scratch.resolve("frames.csv");
         try {
+            String decodeThreads = Integer.toString(Math.max(1, cpu / 6));
+            String filterThreads = Integer.toString(Math.max(1, cpu / 6));
+            int metricThreads = Math.max(1, cpu - 3 * (cpu / 6));
             String graph = "[0:v]" + VMAF_NORMALIZATION + "[candidate];[1:v]" + VMAF_NORMALIZATION + "[reference];"
                     + "[candidate][reference]libvmaf=model=version=" + VideoQualityGate.VMAF_MODEL
-                    + ":log_fmt=csv:log_path=frames.csv:n_threads=4:n_subsample=1:shortest=1:repeatlast=0";
-            var result = ToolProcess.run(ffmpeg, List.of("-v", "error", "-nostdin", "-xerror", "-threads", "4", "-i", candidate.toString(),
-                    "-threads", "4", "-i", input.toString(), "-filter_complex_threads", "4", "-filter_complex", graph, "-an",
+                    + ":log_fmt=csv:log_path=frames.csv:n_threads=" + metricThreads + ":n_subsample=1:shortest=1:repeatlast=0";
+            var result = ToolProcess.run(ffmpeg, List.of("-v", "error", "-nostdin", "-xerror", "-threads", decodeThreads, "-i", candidate.toString(),
+                    "-threads", decodeThreads, "-i", input.toString(), "-filter_complex_threads", filterThreads, "-filter_complex", graph, "-an",
                     "-fps_mode", "passthrough", "-enc_time_base", "filter", "-f", "null", "-"),
                     scratch, TIMEOUT);
             if (result.exitCode() != 0 || !result.stderr().text().isBlank()) {
