@@ -276,9 +276,9 @@ public final class CopyJob {
                     if (encodeVideo && active > 0) {
                         break;
                     }
-                    boolean useJpegProfile = jpegProfile != null && compression.jpegQuality().isPresent()
+                    boolean useJpegProfile = compression.compressImages() && jpegProfile != null && compression.jpegQuality().isPresent()
                             && task.file().category() == ArchivePlan.Category.JPEG;
-                    boolean optimize = (useJpegProfile || images.available(task.file().category()))
+                    boolean optimize = compression.compressImages() && (useJpegProfile || images.available(task.file().category()))
                             && task.file().size() <= available / 3;
                     ImageWork image = null;
                     if (optimize) {
@@ -445,7 +445,7 @@ public final class CopyJob {
                 }
             }
             boolean jpeg = task.file().category() == ArchivePlan.Category.JPEG;
-            if (jpeg || task.file().category() == ArchivePlan.Category.PNG) {
+            if (compression.compressImages() && (jpeg || task.file().category() == ArchivePlan.Category.PNG)) {
                 if (memoryCost != null) {
                     Consumer<String> stageChanged = name -> events.accept(
                             new JobEvent.Progress(jobId, task.ordinal(), task.file().relativePath(), name, 0));

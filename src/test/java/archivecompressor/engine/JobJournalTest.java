@@ -22,7 +22,7 @@ class JobJournalTest {
     void persistsPlanSettingsAndPathsAcrossConnections() throws Exception {
         Path output = temporary.resolve("Компактный архив");
         var plan = sample(output);
-        var jpeg = new CompressionSettings(OptionalInt.of(82), CompressionSettings.VideoQuality.MAXIMUM, false);
+        var jpeg = new CompressionSettings(OptionalInt.of(82), CompressionSettings.VideoQuality.ORIGINAL, false, false, false);
         var jobs = new Parallelism(OptionalInt.of(1));
 
         var created = start(plan, jpeg, jobs, "test-version");
@@ -53,6 +53,8 @@ class JobJournalTest {
         try (var connection = JobJournal.connect(workspace.journal(), false);
              var statement = connection.createStatement()) {
             statement.execute("ALTER TABLE job DROP COLUMN jpeg_progressive");
+            statement.execute("ALTER TABLE job DROP COLUMN compress_images");
+            statement.execute("ALTER TABLE job DROP COLUMN compress_documents");
             statement.execute("PRAGMA user_version = 7");
         }
         assertTrue(JobJournal.status(output).compression().jpegProgressive());

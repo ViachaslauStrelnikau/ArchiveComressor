@@ -60,7 +60,9 @@ final class ArchiveWindow extends JFrame {
     private final JComboBox<String> images = new JComboBox<>(new String[]{"Качество JPEG", LOSSLESS});
     private final JSpinner quality = new JSpinner(new SpinnerNumberModel(80, 70, 100, 1));
     private final JCheckBox progressive = new JCheckBox("Прогрессивный", true);
-    private final JComboBox<String> video = new JComboBox<>(new String[]{"Сохранить оригинал", "HEVC · CRF 16"});
+    private final JCheckBox compressDocuments = new JCheckBox("Сжимать документы в ZIP", true);
+    private final JCheckBox compressImages = new JCheckBox("Сжимать", true);
+    private final JCheckBox video = new JCheckBox("Сжимать", true);
     private final JTextField jobs = new JTextField(AUTO, 5);
     private final JButton analyze = new JButton("Анализировать");
     private final JButton start = new JButton("Начать");
@@ -121,8 +123,17 @@ final class ArchiveWindow extends JFrame {
         place(controls, title, 0, 0, 3, 0, GridBagConstraints.HORIZONTAL);
         row(controls, "Входная папка", input, inputBrowse, 1);
         row(controls, "Выходная папка", output, outputBrowse, 2);
+        compressDocuments.setOpaque(false);
+        compressImages.setOpaque(false);
+        video.setOpaque(false);
+        compressDocuments.setToolTipText("Если снять флажок, документы и другие файлы вне категорий изображений и видео копируются без изменений");
+        compressImages.setToolTipText("Если снять флажок, изображения копируются без изменений");
+        video.setToolTipText("Если снять флажок, видео копируется без изменений");
+        row(controls, "Документы", compressDocuments, null, 3);
         var imagePanel = new JPanel(new FlowLayout(FlowLayout.LEADING, 0, 0));
         imagePanel.setOpaque(false);
+        imagePanel.add(compressImages);
+        imagePanel.add(Box.createHorizontalStrut(10));
         imagePanel.add(images);
         imagePanel.add(Box.createHorizontalStrut(10));
         imagePanel.add(quality);
@@ -130,7 +141,7 @@ final class ArchiveWindow extends JFrame {
         progressive.setOpaque(false);
         progressive.setToolTipText("Сохранять JPEG в прогрессивном формате");
         imagePanel.add(progressive);
-        row(controls, "Изображения", imagePanel, null, 3);
+        row(controls, "Изображения", imagePanel, null, 4);
         var videoPanel = new JPanel(new FlowLayout(FlowLayout.LEADING, 0, 0));
         videoPanel.setOpaque(false);
         videoPanel.add(video);
@@ -139,15 +150,15 @@ final class ArchiveWindow extends JFrame {
         jobsLabel.setLabelFor(jobs);
         videoPanel.add(jobsLabel);
         videoPanel.add(jobs);
-        row(controls, "Видео", videoPanel, null, 4);
+        row(controls, "Видео", videoPanel, null, 5);
         notice.setForeground(MUTED);
-        place(controls, notice, 0, 5, 3, 1, GridBagConstraints.HORIZONTAL);
+        place(controls, notice, 0, 6, 3, 1, GridBagConstraints.HORIZONTAL);
         var commands = new JPanel(new FlowLayout(FlowLayout.LEADING, 8, 0));
         commands.setOpaque(false);
         for (var button : List.of(analyze, start, pause, stop, resume)) {
             commands.add(button);
         }
-        place(controls, commands, 0, 6, 3, 1, GridBagConstraints.HORIZONTAL);
+        place(controls, commands, 0, 7, 3, 1, GridBagConstraints.HORIZONTAL);
         root.add(controls, BorderLayout.NORTH);
 
         var results = new JPanel(new BorderLayout(0, 8));
@@ -228,6 +239,8 @@ final class ArchiveWindow extends JFrame {
         watch(jobs, () -> changed(false));
         images.addActionListener(event -> changed(false));
         video.addActionListener(event -> changed(false));
+        compressImages.addActionListener(event -> changed(false));
+        compressDocuments.addActionListener(event -> changed(false));
         quality.addChangeListener(event -> changed(false));
         progressive.addActionListener(event -> changed(false));
         inputBrowse.addActionListener(event -> choose(input));
@@ -303,7 +316,8 @@ final class ArchiveWindow extends JFrame {
         }
         return new DesktopSettings(input.getText(), output.getText(),
                 new CompressionSettings(images.getSelectedIndex() == 1 ? OptionalInt.empty() : OptionalInt.of((int) quality.getValue()),
-                        video.getSelectedIndex() == 0 ? VideoQuality.ORIGINAL : VideoQuality.HIGH, progressive.isSelected()),
+                        video.isSelected() ? VideoQuality.HIGH : VideoQuality.ORIGINAL, progressive.isSelected(),
+                        compressImages.isSelected(), compressDocuments.isSelected()),
                 DesktopSettings.parallelism(jobs.getText()));
     }
 
@@ -676,12 +690,14 @@ final class ArchiveWindow extends JFrame {
         for (var component : List.of(output, outputBrowse, jobs)) {
             component.setEnabled(editable);
         }
-        for (var component : List.of(input, inputBrowse, images, video)) {
+        for (var component : List.of(input, inputBrowse, compressImages, compressDocuments, video)) {
             component.setEnabled(editable && !unfinished);
         }
-        quality.setEnabled(editable && !unfinished && images.getSelectedIndex() == 0);
-        progressive.setEnabled(editable && !unfinished);
-        notice.setText(images.getSelectedIndex() == 0 || video.getSelectedIndex() != 0
+        boolean editImages = editable && !unfinished && compressImages.isSelected();
+        images.setEnabled(editImages);
+        quality.setEnabled(editImages && images.getSelectedIndex() == 0);
+        progressive.setEnabled(editImages);
+        notice.setText(compressImages.isSelected() && images.getSelectedIndex() == 0
                 ? "JPEG кодируется с выбранным качеством." : " ");
         analyze.setEnabled(editable && !unfinished && !input.getText().isBlank() && !output.getText().isBlank());
         start.setEnabled(editable && !unfinished && plan != null);
@@ -707,7 +723,8 @@ final class ArchiveWindow extends JFrame {
             return new DesktopSettings("", "",
                     new CompressionSettings(stored == 0 ? OptionalInt.empty() : OptionalInt.of(stored),
                             VideoQuality.valueOf(preferences.get("video", VideoQuality.HIGH.name())),
-                            preferences.getBoolean("jpegProgressive", true)),
+                            preferences.getBoolean("jpegProgressive", true),
+                            preferences.getBoolean("compressImages", true), preferences.getBoolean("compressDocuments", true)),
                     DesktopSettings.parallelism(preferences.get("jobs", AUTO)));
         } catch (IllegalArgumentException ex) {
             return DesktopSettings.DEFAULT;
@@ -722,7 +739,9 @@ final class ArchiveWindow extends JFrame {
             images.setSelectedIndex(settings.compression().jpegQuality().isPresent() ? 0 : 1);
             quality.setValue(settings.compression().jpegQuality().orElse(80));
             progressive.setSelected(settings.compression().jpegProgressive());
-            video.setSelectedIndex(settings.compression().videoQuality() == VideoQuality.ORIGINAL ? 0 : 1);
+            video.setSelected(settings.compression().videoQuality() != VideoQuality.ORIGINAL);
+            compressImages.setSelected(settings.compression().compressImages());
+            compressDocuments.setSelected(settings.compression().compressDocuments());
             jobs.setText(settings.jobs().limit().isPresent() ? Integer.toString(settings.jobs().limit().getAsInt()) : AUTO);
         } finally {
             restoring = false;
@@ -733,6 +752,8 @@ final class ArchiveWindow extends JFrame {
         try {
             preferences.putInt("jpeg", settings.compression().jpegQuality().orElse(0));
             preferences.putBoolean("jpegProgressive", settings.compression().jpegProgressive());
+            preferences.putBoolean("compressImages", settings.compression().compressImages());
+            preferences.putBoolean("compressDocuments", settings.compression().compressDocuments());
             preferences.put("video", settings.compression().videoQuality().name());
             preferences.put("jobs", settings.jobs().limit().isPresent() ? Integer.toString(settings.jobs().limit().getAsInt()) : AUTO);
         } catch (IllegalArgumentException | SecurityException ex) {

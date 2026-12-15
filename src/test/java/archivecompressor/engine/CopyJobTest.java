@@ -9,6 +9,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.time.Instant;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -22,6 +23,27 @@ class CopyJobTest {
     private Path input;
     private Path output;
     private final CopyJob engine = new CopyJob();
+
+    @Test
+    void copiesEachCategoryWithItsOriginalNameWhenCompressionIsDisabled() throws Exception {
+        var filenames = List.of("файл.txt", "Фото 1.jpg", "Фото 2.png", "Видео.mp4");
+        for (String filename : filenames.subList(1, filenames.size())) {
+            Files.writeString(input.resolve(filename), filename);
+        }
+        var settings = new CompressionSettings(CompressionSettings.DEFAULT.jpegQuality(),
+                CompressionSettings.VideoQuality.ORIGINAL, true, false, false);
+
+        var outcome = engine.start(input, output, settings, Parallelism.AUTO, "test");
+
+        assertEquals(4, outcome.copied());
+        assertEquals(0, outcome.optimized());
+        assertEquals(0, outcome.archived());
+        assertEquals(settings, JobJournal.status(output).compression());
+        for (String filename : filenames) {
+            assertEquals(VerifiedCopy.hash(input.resolve(filename)), VerifiedCopy.hash(output.resolve(filename)));
+        }
+        assertFalse(Files.exists(output.resolve("файл.txt.zip")));
+    }
 
     @BeforeEach
     void setUp() throws Exception {

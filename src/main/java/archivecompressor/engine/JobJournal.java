@@ -20,7 +20,7 @@ import java.util.UUID;
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 
 public final class JobJournal {
-    private static final int SCHEMA_VERSION = 8;
+    private static final int SCHEMA_VERSION = 9;
     private static final int BUSY_TIMEOUT_MS = 5000;
 
     private JobJournal() {}
@@ -79,7 +79,7 @@ public final class JobJournal {
                 insertJob(connection, plan, compression, jobs, version, destinationMode == DestinationMode.REPLACE_FILES);
                 insertPlan(connection, plan);
                 insertTools(connection, tools);
-                if (!tools.isEmpty()) {
+                if (compression.compressDocuments() && !tools.isEmpty()) {
                     new ZipJournal(connection).plan(plan);
                 }
                 connection.commit();
@@ -154,7 +154,11 @@ public final class JobJournal {
                     if (schema <= 6) {
                         statement.execute("ALTER TABLE job ADD COLUMN overwrite_existing INTEGER NOT NULL DEFAULT 0");
                     }
-                    statement.execute("ALTER TABLE job ADD COLUMN jpeg_progressive INTEGER NOT NULL DEFAULT 1");
+                    if (schema <= 7) {
+                        statement.execute("ALTER TABLE job ADD COLUMN jpeg_progressive INTEGER NOT NULL DEFAULT 1");
+                    }
+                    statement.execute("ALTER TABLE job ADD COLUMN compress_images INTEGER NOT NULL DEFAULT 1");
+                    statement.execute("ALTER TABLE job ADD COLUMN compress_documents INTEGER NOT NULL DEFAULT 1");
                     statement.execute("PRAGMA user_version = " + SCHEMA_VERSION);
                     connection.commit();
                     connection.setAutoCommit(true);
@@ -209,10 +213,13 @@ public final class JobJournal {
             String zipBytes = schema >= 5 ? "(SELECT COALESCE(SUM(result_bytes), 0) FROM zip_group WHERE state = 'archived')" : "0";
             String fileBytes = schema >= 6 ? "COALESCE(result_bytes, size)" : "size";
             String progressive = schema >= 8 ? "jpeg_progressive" : "1";
+            String images = schema >= 9 ? "compress_images" : "1";
+            String documents = schema >= 9 ? "compress_documents" : "1";
             try (var statement = connection.createStatement();
                  var result = statement.executeQuery("""
                      SELECT job_id, input_path, output_path, jpeg_quality, video_quality, job_limit, state,
                             source_bytes, engine_version, created_at, %s, %s AS pause_requested, %s AS jpeg_progressive,
+                            %s AS compress_images, %s AS compress_documents,
                             (SELECT COUNT(*) FROM task) AS files,
                             (SELECT COUNT(*) FROM issue) AS issues,
                             (SELECT COUNT(*) FROM task WHERE state = 'copied') AS copied,
@@ -225,7 +232,7 @@ public final class JobJournal {
                              WHERE state IN ('copied', 'archived', 'optimized')) AS processed_bytes,
                             (SELECT COALESCE(SUM(%s), 0) FROM task WHERE state IN ('copied', 'optimized')) + %s AS result_bytes
                      FROM job WHERE singleton = 1
-                     """.formatted(tokenColumn, pauseRequested, progressive, zipQueued, zipActivity, fileBytes, zipBytes))) {
+                     """.formatted(tokenColumn, pauseRequested, progressive, images, documents, zipQueued, zipActivity, fileBytes, zipBytes))) {
                 if (!result.next()) {
                     throw new IOException("В журнале отсутствует сохранённое задание.");
                 }
@@ -235,7 +242,8 @@ public final class JobJournal {
                 }
                 var compression = new CompressionSettings(nullableInt(result, "jpeg_quality"),
                         CompressionSettings.VideoQuality.valueOf(result.getString("video_quality")),
-                        result.getBoolean("jpeg_progressive"));
+                        result.getBoolean("jpeg_progressive"), result.getBoolean("compress_images"),
+                        result.getBoolean("compress_documents"));
                 return new Snapshot(result.getString("job_id"), Path.of(result.getString("input_path")), output, compression,
                         new Parallelism(nullableInt(result, "job_limit")), result.getString("state"),
                         result.getLong("source_bytes"), result.getInt("files"), result.getInt("issues"),
@@ -295,7 +303,9 @@ public final class JobJournal {
                         run_token TEXT,
                         pause_token TEXT,
                         overwrite_existing INTEGER NOT NULL DEFAULT 0,
-                        jpeg_progressive INTEGER NOT NULL DEFAULT 1
+                        jpeg_progressive INTEGER NOT NULL DEFAULT 1,
+                        compress_images INTEGER NOT NULL DEFAULT 1,
+                        compress_documents INTEGER NOT NULL DEFAULT 1
                     )
                     """);
             statement.execute("""
@@ -325,8 +335,8 @@ public final class JobJournal {
         try (var insert = connection.prepareStatement("""
                 INSERT INTO job (singleton, job_id, input_path, output_path, jpeg_quality, video_quality,
                                  job_limit, engine_version, profile_version, state, source_bytes, created_at, overwrite_existing,
-                                 jpeg_progressive)
-                VALUES (1, ?, ?, ?, ?, ?, ?, ?, 1, 'planned', ?, ?, ?, ?)
+                                 jpeg_progressive, compress_images, compress_documents)
+                VALUES (1, ?, ?, ?, ?, ?, ?, ?, 1, 'planned', ?, ?, ?, ?, ?, ?)
                 """)) {
             insert.setString(1, UUID.randomUUID().toString());
             insert.setString(2, plan.paths().input().toString());
@@ -339,6 +349,8 @@ public final class JobJournal {
             insert.setString(9, Instant.now().toString());
             insert.setBoolean(10, overwriteExisting);
             insert.setBoolean(11, compression.jpegProgressive());
+            insert.setBoolean(12, compression.compressImages());
+            insert.setBoolean(13, compression.compressDocuments());
             insert.executeUpdate();
         }
     }
