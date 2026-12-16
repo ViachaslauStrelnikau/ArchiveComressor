@@ -20,7 +20,7 @@ import java.util.UUID;
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 
 public final class JobJournal {
-    private static final int SCHEMA_VERSION = 10;
+    private static final int SCHEMA_VERSION = 11;
     private static final int BUSY_TIMEOUT_MS = 5000;
 
     private JobJournal() {}
@@ -78,6 +78,9 @@ public final class JobJournal {
                 createSchema(connection);
                 insertJob(connection, plan, compression, jobs, version, destinationMode == DestinationMode.REPLACE_FILES);
                 insertPlan(connection, plan);
+                if (compression.videoQuality() != CompressionSettings.VideoQuality.ORIGINAL) {
+                    MovOutputs.reserve(connection, plan, destinationMode == DestinationMode.REPLACE_FILES);
+                }
                 insertTools(connection, tools);
                 if (compression.compressDocuments() && !tools.isEmpty()) {
                     new ZipJournal(connection).plan(plan);
@@ -161,7 +164,10 @@ public final class JobJournal {
                         statement.execute("ALTER TABLE job ADD COLUMN compress_images INTEGER NOT NULL DEFAULT 1");
                         statement.execute("ALTER TABLE job ADD COLUMN compress_documents INTEGER NOT NULL DEFAULT 1");
                     }
-                    OutputVerification.createSchema(statement);
+                    if (schema <= 9) {
+                        OutputVerification.createSchema(statement);
+                    }
+                    statement.execute("ALTER TABLE task ADD COLUMN mov_output_path TEXT");
                     statement.execute("PRAGMA user_version = " + SCHEMA_VERSION);
                     connection.commit();
                     connection.setAutoCommit(true);
@@ -329,7 +335,8 @@ public final class JobJournal {
                         state TEXT NOT NULL DEFAULT 'queued',
                         output_hash TEXT,
                         error_code TEXT,
-                        result_bytes INTEGER
+                        result_bytes INTEGER,
+                        mov_output_path TEXT
                     )
                     """);
             statement.execute("CREATE INDEX task_queue ON task (state, ordinal)");

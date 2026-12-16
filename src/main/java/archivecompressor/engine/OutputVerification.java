@@ -37,7 +37,8 @@ final class OutputVerification {
                      SELECT 'directory' AS kind, ordinal, path, NULL AS bytes, 'directory' AS state FROM directory
                      UNION ALL
                      SELECT 'file', task.ordinal,
-                            COALESCE(archive.output_path, task.output_path),
+                            COALESCE(archive.output_path,
+                                     CASE WHEN task.state = 'optimized' THEN task.mov_output_path END, task.output_path),
                             CASE WHEN archive.id IS NOT NULL THEN archive.result_bytes
                                  WHEN task.state = 'copied' THEN COALESCE(task.result_bytes, task.size)
                                  ELSE task.result_bytes END,

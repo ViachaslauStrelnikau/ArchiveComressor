@@ -25,7 +25,10 @@ final class JobReport {
             try (var writer = Files.newBufferedWriter(temporary, StandardCharsets.UTF_8);
                  var statement = connection.createStatement();
                  var rows = statement.executeQuery("""
-                         SELECT task.input_path, task.output_path, task.size, task.state, task.output_hash, task.error_code,
+                         SELECT task.input_path,
+                                CASE WHEN task.state = 'optimized' THEN COALESCE(task.mov_output_path, task.output_path)
+                                     ELSE task.output_path END AS output_path,
+                                task.size, task.state, task.output_hash, task.error_code,
                                 archive.output_path AS archive_path,
                                 CASE WHEN task.ordinal = (SELECT MIN(member.ordinal) FROM task member
                                                           WHERE member.archive_ref = archive.id)

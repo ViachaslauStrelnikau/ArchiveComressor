@@ -56,6 +56,7 @@ class JobJournalTest {
             statement.execute("ALTER TABLE job DROP COLUMN compress_images");
             statement.execute("ALTER TABLE job DROP COLUMN compress_documents");
             statement.execute("DROP TABLE verification_issue");
+            statement.execute("ALTER TABLE task DROP COLUMN mov_output_path");
             statement.execute("PRAGMA user_version = 7");
         }
         assertTrue(JobJournal.status(output).compression().jpegProgressive());
@@ -74,6 +75,7 @@ class JobJournalTest {
         try (var connection = JobJournal.connect(workspace.journal(), false);
              var statement = connection.createStatement()) {
             statement.execute("DROP TABLE verification_issue");
+            statement.execute("ALTER TABLE task DROP COLUMN mov_output_path");
             statement.execute("PRAGMA user_version = 9");
         }
         assertEquals(0, JobJournal.status(output).issues());

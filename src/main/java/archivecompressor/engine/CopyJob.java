@@ -226,12 +226,14 @@ public final class CopyJob {
             for (var task : batch) {
                 after = task.ordinal();
                 try {
-                    Path target = VerifiedCopy.destination(output, task.file().outputPath(), false);
+                    boolean optimized = state.equals("optimized") || state.equals("publishing_image");
+                    Path target = VerifiedCopy.destination(output, task.publicationPath(optimized), false);
                     if (VerifiedCopy.matches(target, task.outputHash())) {
                         if (publishing) {
                             journal.update(task, state.equals("publishing_image") ? "optimized" : "copied", task.outputHash(), null);
                         }
-                    } else if (publishing && VerifiedCopy.canRetryPublication(target, part(stage, task), task.outputHash(), overwrite)) {
+                    } else if (publishing && VerifiedCopy.canRetryPublication(target, part(stage, task), task.outputHash(),
+                            overwrite && !(optimized && task.movOutput() != null))) {
                         journal.update(task, "queued", null, null);
                     } else {
                         journal.update(task, "failed", task.outputHash(), "output_conflict");
@@ -290,6 +292,10 @@ public final class CopyJob {
                     var task = eligible.getFirst();
                     String videoCopyReason = videoCopyReason(task.file(), compression.videoQuality(), videoAvailable,
                             available / 3);
+                    if (MovOutputs.isMov(task.file().relativePath()) && task.movOutput() == null
+                            && compression.videoQuality() != CompressionSettings.VideoQuality.ORIGINAL) {
+                        videoCopyReason = "video_unsupported_container";
+                    }
                     boolean encodeVideo = task.file().category() == ArchivePlan.Category.VIDEO
                             && compression.videoQuality() != CompressionSettings.VideoQuality.ORIGINAL && videoCopyReason == null;
                     if (active > 0 && (encodeVideo != (videoBatchLimit > 0) || encodeVideo && active >= videoBatchLimit)) {
@@ -326,13 +332,14 @@ public final class CopyJob {
                         }
                     }
                     journal.update(task, "staging", null, null);
-                    var claimed = new JournalTasks.Task(task.ordinal(), task.file(), "staging", null);
+                    var claimed = task.withState("staging", null);
                     var imageWork = image;
                     long stagedBytes = encodeVideo || imageWork != null && imageWork.cost() != null
                             ? task.file().size() * 3 : task.file().size();
                     int taskVideoCpu = encodeVideo ? videoCpu / videoBatchLimit : 0;
+                    String copyReason = videoCopyReason;
                     results.submit(() -> prepare(roots, stage, claimed, images, imageWork, useJpegProfile ? jpegProfile : null,
-                            compression, stagedBytes, jobId, overwrite, encodeVideo, videoCopyReason, taskVideoCpu));
+                            compression, stagedBytes, jobId, overwrite, encodeVideo, copyReason, taskVideoCpu));
                     active++;
                     reserved += stagedBytes;
                     waitingForMemory = false;
@@ -455,7 +462,7 @@ public final class CopyJob {
         if (file.category() != ArchivePlan.Category.VIDEO || profile == CompressionSettings.VideoQuality.ORIGINAL) {
             return null;
         }
-        if (!file.relativePath().toString().toLowerCase(java.util.Locale.ROOT).endsWith(".mp4")) {
+        if (!VideoProbe.supportedName(file.relativePath())) {
             return "video_unsupported_container";
         }
         if (!tools) {
@@ -472,11 +479,11 @@ public final class CopyJob {
         try {
             VerifiedCopy.requireDirectory(stage);
             removePart(temporary);
-            Path target = VerifiedCopy.destination(roots.output(), task.file().outputPath(), false);
-            VerifiedCopy.requirePublishTarget(target, overwrite);
             String note = videoCopyReason;
             if (encodeVideo) {
                 try {
+                    Path target = VerifiedCopy.destination(roots.output(), task.publicationPath(true), false);
+                    VerifiedCopy.requirePublishTarget(target, overwrite && task.movOutput() == null);
                     var result = VideoCalibration.prepare(NativeTools.configuredDirectory(), roots.input(), task.file(),
                             temporary, compression.videoQuality(), videoCpu, stageName -> events.accept(
                                     new JobEvent.Progress(jobId, task.ordinal(), task.file().relativePath(), stageName, 0)));
@@ -493,6 +500,8 @@ public final class CopyJob {
                     removePart(temporary);
                 }
             }
+            Path target = VerifiedCopy.destination(roots.output(), task.file().outputPath(), false);
+            VerifiedCopy.requirePublishTarget(target, overwrite);
             boolean jpeg = task.file().category() == ArchivePlan.Category.JPEG;
             if (compression.compressImages() && (jpeg || task.file().category() == ArchivePlan.Category.PNG)) {
                 if (memoryCost != null) {
@@ -574,13 +583,14 @@ public final class CopyJob {
             if (result.error() != null) {
                 throw result.error();
             }
-            Path target = VerifiedCopy.destination(roots.output(), current.file().outputPath(), false);
+            Path target = VerifiedCopy.destination(roots.output(), current.publicationPath(result.optimized()), false);
+            boolean replace = overwrite && !(result.optimized() && current.movOutput() != null);
             events.accept(new JobEvent.Progress(jobId, current.ordinal(), current.file().relativePath(), "verified", 100));
             String publishing = result.optimized() ? "publishing_image" : "publishing";
             String completed = result.optimized() ? "optimized" : "copied";
             journal.update(current, publishing, result.hash(), result.note(), result.bytes());
-            current = new JournalTasks.Task(current.ordinal(), current.file(), publishing, result.hash());
-            VerifiedCopy.publish(temporary, target, overwrite);
+            current = current.withState(publishing, result.hash());
+            VerifiedCopy.publish(temporary, target, replace);
             journal.update(current, completed, result.hash(), null);
             events.accept(new JobEvent.Finished(jobId, current.ordinal(), current.file().relativePath(), completed, result.note()));
         } catch (IOException ex) {

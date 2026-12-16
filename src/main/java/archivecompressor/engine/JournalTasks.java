@@ -11,7 +11,15 @@ import java.util.List;
 final class JournalTasks {
     private final Connection connection;
 
-    record Task(long ordinal, ArchivePlan.FileTask file, String state, String outputHash) {}
+    record Task(long ordinal, ArchivePlan.FileTask file, String state, String outputHash, Path movOutput) {
+        Path publicationPath(boolean optimized) {
+            return optimized && movOutput != null ? movOutput : file.outputPath();
+        }
+
+        Task withState(String nextState, String hash) {
+            return new Task(ordinal, file, nextState, hash, movOutput);
+        }
+    }
 
     JournalTasks(Connection connection) {
         this.connection = connection;
@@ -35,7 +43,7 @@ final class JournalTasks {
     List<Task> page(String state, long after, int limit, long maximumSize) throws SQLException {
         List<Task> result = new ArrayList<>();
         try (var statement = connection.prepareStatement("""
-                SELECT ordinal, input_path, output_path, size, modified, category, state, output_hash
+                SELECT ordinal, input_path, output_path, size, modified, category, state, output_hash, mov_output_path
                 FROM task WHERE state = ? AND ordinal > ? AND size <= ? ORDER BY ordinal LIMIT ?
                 """)) {
             statement.setString(1, state);
@@ -47,7 +55,9 @@ final class JournalTasks {
                     var file = new ArchivePlan.FileTask(Path.of(rows.getString("input_path")), Path.of(rows.getString("output_path")),
                             rows.getLong("size"), FileTime.from(Instant.parse(rows.getString("modified"))),
                             ArchivePlan.Category.valueOf(rows.getString("category")));
-                    result.add(new Task(rows.getLong("ordinal"), file, rows.getString("state"), rows.getString("output_hash")));
+                    String movOutput = rows.getString("mov_output_path");
+                    result.add(new Task(rows.getLong("ordinal"), file, rows.getString("state"), rows.getString("output_hash"),
+                            movOutput == null ? null : Path.of(movOutput)));
                 }
             }
         }

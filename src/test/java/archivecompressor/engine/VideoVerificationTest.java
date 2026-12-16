@@ -12,6 +12,22 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class VideoVerificationTest {
     @Test
+    void allowsOnlyExpectedTrackDefaultsWhenConvertingQuickTime() {
+        var source = new HashMap<>(Map.of("format.tags.major_brand", "qt  ", "streams.stream.0.tags.vendor_id", "FFMP"));
+        var candidate = new HashMap<>(Map.of("format.tags.major_brand", "isom", "streams.stream.0.tags.language", "und",
+                "streams.stream.0.codec_tag_string", "hvc1"));
+        var rate = new VideoProbe.Rate(30, 1);
+        var video = new VideoProbe.Candidate(0, List.of(), List.of(), 320, 240, rate, rate, false);
+
+        assertTrue(VideoVerification.matchesMetadata(source, candidate, video, false));
+        source.put("streams.stream.0.tags.vendor_id", "appl");
+        assertFalse(VideoVerification.matchesMetadata(source, candidate, video, false));
+        source.put("streams.stream.0.tags.vendor_id", "FFMP");
+        candidate.put("streams.stream.0.tags.language", "eng");
+        assertFalse(VideoVerification.matchesMetadata(source, candidate, video, false));
+    }
+
+    @Test
     void requiresPreservedResolutionAudioTimingAndUserMetadata() {
         var source = Map.of("format.tags.title", "original title", "format.tags.encoder", "old tool",
                 "streams.stream.0.width", "1920", "streams.stream.0.height", "1080",

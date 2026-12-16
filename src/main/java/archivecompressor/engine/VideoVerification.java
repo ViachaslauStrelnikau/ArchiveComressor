@@ -113,13 +113,20 @@ final class VideoVerification {
                 return false;
             }
         }
-        var sourceMetadata = source.entrySet().stream().filter(entry -> persistent(entry.getKey(), ignoreTimecode)).toList();
+        boolean quickTime = "qt".equals(source.getOrDefault("format.tags.major_brand", "").strip());
+        var sourceMetadata = source.entrySet().stream().filter(entry -> persistent(entry.getKey(), ignoreTimecode))
+                .filter(entry -> !(quickTime && entry.getKey().endsWith(".tags.vendor_id")
+                        && "FFMP".equals(entry.getValue()) && !candidate.containsKey(entry.getKey()))).toList();
         var encodedMetadata = candidate.entrySet().stream()
                 .filter(entry -> persistent(entry.getKey(), ignoreTimecode))
-                .filter(entry -> source.containsKey(entry.getKey()) || !entry.getKey().endsWith(".tags.handler_name")
-                        || !DEFAULT_HANDLERS.contains(entry.getValue())).toList();
+                .filter(entry -> source.containsKey(entry.getKey()) || !generatedTrackTag(entry, quickTime)).toList();
         return sourceMetadata.size() == encodedMetadata.size() && sourceMetadata.stream().allMatch(entry ->
                 sameMetadataValue(entry.getKey(), entry.getValue(), candidate.get(entry.getKey())));
+    }
+
+    private static boolean generatedTrackTag(Map.Entry<String, String> entry, boolean quickTime) {
+        return entry.getKey().endsWith(".tags.handler_name") && DEFAULT_HANDLERS.contains(entry.getValue())
+                || quickTime && entry.getKey().endsWith(".tags.language") && "und".equals(entry.getValue());
     }
 
     private static boolean sameMetadataValue(String key, String source, String candidate) {

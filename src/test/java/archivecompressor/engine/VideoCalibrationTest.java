@@ -20,7 +20,10 @@ class VideoCalibrationTest {
         assertEquals("video_tool_unavailable", CopyJob.videoCopyReason(file, high, false, 100));
         assertEquals("video_insufficient_temporary_space", CopyJob.videoCopyReason(file, high, true, 99));
         Path mov = Path.of("Пример видео.MOV");
-        var other = new ArchivePlan.FileTask(mov, mov, 100, file.modified(), ArchivePlan.Category.VIDEO);
+        assertNull(CopyJob.videoCopyReason(new ArchivePlan.FileTask(mov, mov, 100, file.modified(),
+                ArchivePlan.Category.VIDEO), high, true, 100));
+        Path avi = Path.of("Пример видео.avi");
+        var other = new ArchivePlan.FileTask(avi, avi, 100, file.modified(), ArchivePlan.Category.VIDEO);
         assertEquals("video_unsupported_container", CopyJob.videoCopyReason(other, high, true, 100));
     }
 
