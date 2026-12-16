@@ -33,16 +33,13 @@ class ZipJournalTest {
             try (var connection = JobJournal.openForExecution(workspace)) {
                 var journal = new ZipJournal(connection);
                 var first = journal.first("queued", 0).orElseThrow();
-                var second = journal.first("queued", first.id()).orElseThrow();
-                var child = journal.first("queued", second.id()).orElseThrow();
+                var child = journal.first("queued", first.id()).orElseThrow();
                 assertEquals(Path.of("Договор-2.zip"), first.output());
-                assertEquals(Path.of("Договор-3.zip"), second.output());
                 assertEquals(Path.of("Отчёты", "Итог.zip"), child.output());
-                var root = journal.members(first).getFirst().source().relativePath().equals(Path.of("Договор.txt"))
-                        ? first : second;
-                assertEquals(1, journal.members(root).size());
+                assertEquals(Path.of("Договор.txt"), journal.members(first).getFirst().source().relativePath());
+                assertEquals(1, journal.members(first).size());
                 assertEquals(1, journal.members(child).size());
-                savePublishing(journal, root, Files.writeString(output.resolve(root.output()), "published"));
+                savePublishing(journal, first, Files.writeString(output.resolve(first.output()), "published"));
                 Files.createDirectory(output.resolve("Отчёты"));
                 Path conflict = Files.writeString(output.resolve(child.output()), "foreign content");
                 savePublishing(journal, child, Files.writeString(temporary.resolve("candidate.zip"), "candidate"));
@@ -61,12 +58,17 @@ class ZipJournalTest {
     }
 
     @Test
-    void plansIndividualZipsForAllNonMediaFiles() throws Exception {
+    void plansIndividualZipsExceptForMediaAndCompressedArchives() throws Exception {
         Path input = Files.createDirectory(temporary.resolve("Входная папка"));
         Path output = temporary.resolve("Выход");
-        var archiveInputs = java.util.Set.of("план.dwg", "резерв.bak", "настройки.ini", "старый.rar", "без расширения");
+        var archiveInputs = java.util.Set.of("план.dwg", "резерв.bak", "настройки.ini", "договор.docx", "без расширения");
+        var compressedInputs = java.util.List.of("старый.rar", "копия.7Z", "пакет.zipx", "данные.tar.gz",
+                "данные.tgz", "данные.tar.bz2", "данные.txz", "данные.tar.zst", "пакет.cab");
         for (String file : archiveInputs) {
             Files.writeString(input.resolve(file), "content");
+        }
+        for (String file : compressedInputs) {
+            Files.writeString(input.resolve(file), "compressed format classification fixture");
         }
         for (String media : java.util.List.of("фото.jpg", "схема.png", "скан.tiff", "рисунок.webp", "ролик.mp4", "ролик.3gp")) {
             Files.writeString(input.resolve(media), "format classification fixture");

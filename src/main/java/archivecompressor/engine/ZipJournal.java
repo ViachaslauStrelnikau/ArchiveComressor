@@ -51,7 +51,7 @@ final class ZipJournal {
                      """)) {
             long id = 0;
             for (var file : plan.files()) {
-                if (!file.category().usesZip()) {
+                if (!file.usesZip()) {
                     continue;
                 }
                 group.setLong(1, ++id);

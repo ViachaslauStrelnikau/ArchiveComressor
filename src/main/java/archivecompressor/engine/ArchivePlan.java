@@ -17,7 +17,24 @@ public record ArchivePlan(ArchivePaths paths, List<Path> directories, List<FileT
         return Math.addExact(sourceBytes, temporaryBytes);
     }
 
-    public record FileTask(Path relativePath, Path outputPath, long size, FileTime modified, Category category) {}
+    public record FileTask(Path relativePath, Path outputPath, long size, FileTime modified, Category category) {
+        boolean usesZip() {
+            if (category != Category.DOCUMENT && category != Category.OTHER) {
+                return false;
+            }
+            return switch (extension(relativePath.getFileName())) {
+                case "zip", "zipx", "rar", "7z", "gz", "tgz", "bz2", "tbz", "tbz2",
+                        "xz", "txz", "zst", "tzst", "lz", "lzma", "cab" -> false;
+                default -> true;
+            };
+        }
+    }
+
+    private static String extension(Path name) {
+        String filename = name.toString();
+        int dot = filename.lastIndexOf('.');
+        return dot < 0 ? "" : filename.substring(dot + 1).toLowerCase(Locale.ROOT);
+    }
 
     public record Issue(Path relativePath, Reason reason) {}
 
@@ -47,15 +64,8 @@ public record ArchivePlan(ArchivePaths paths, List<Path> directories, List<FileT
             return name().toLowerCase(Locale.ROOT);
         }
 
-        boolean usesZip() {
-            return this == DOCUMENT || this == OTHER;
-        }
-
         static Category from(Path name) {
-            String filename = name.toString();
-            int dot = filename.lastIndexOf('.');
-            String extension = dot < 0 ? "" : filename.substring(dot + 1).toLowerCase(Locale.ROOT);
-            return switch (extension) {
+            return switch (extension(name)) {
                 case "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "rtf", "csv", "txt" -> DOCUMENT;
                 case "jpg", "jpeg" -> JPEG;
                 case "png" -> PNG;
