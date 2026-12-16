@@ -20,7 +20,7 @@ import java.util.UUID;
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 
 public final class JobJournal {
-    private static final int SCHEMA_VERSION = 9;
+    private static final int SCHEMA_VERSION = 10;
     private static final int BUSY_TIMEOUT_MS = 5000;
 
     private JobJournal() {}
@@ -157,8 +157,11 @@ public final class JobJournal {
                     if (schema <= 7) {
                         statement.execute("ALTER TABLE job ADD COLUMN jpeg_progressive INTEGER NOT NULL DEFAULT 1");
                     }
-                    statement.execute("ALTER TABLE job ADD COLUMN compress_images INTEGER NOT NULL DEFAULT 1");
-                    statement.execute("ALTER TABLE job ADD COLUMN compress_documents INTEGER NOT NULL DEFAULT 1");
+                    if (schema <= 8) {
+                        statement.execute("ALTER TABLE job ADD COLUMN compress_images INTEGER NOT NULL DEFAULT 1");
+                        statement.execute("ALTER TABLE job ADD COLUMN compress_documents INTEGER NOT NULL DEFAULT 1");
+                    }
+                    OutputVerification.createSchema(statement);
                     statement.execute("PRAGMA user_version = " + SCHEMA_VERSION);
                     connection.commit();
                     connection.setAutoCommit(true);
@@ -215,13 +218,19 @@ public final class JobJournal {
             String progressive = schema >= 8 ? "jpeg_progressive" : "1";
             String images = schema >= 9 ? "compress_images" : "1";
             String documents = schema >= 9 ? "compress_documents" : "1";
+            String verificationIssues = schema >= 10 ? """
+                    (SELECT COUNT(*) FROM verification_issue v
+                     WHERE (v.kind = 'file' AND EXISTS (SELECT 1 FROM task
+                                WHERE ordinal = v.ordinal AND state IN ('copied', 'optimized', 'archived')))
+                        OR (v.kind = 'directory' AND NOT EXISTS (SELECT 1 FROM issue WHERE path = v.path)))
+                    """ : "0";
             try (var statement = connection.createStatement();
                  var result = statement.executeQuery("""
                      SELECT job_id, input_path, output_path, jpeg_quality, video_quality, job_limit, state,
                             source_bytes, engine_version, created_at, %s, %s AS pause_requested, %s AS jpeg_progressive,
                             %s AS compress_images, %s AS compress_documents,
                             (SELECT COUNT(*) FROM task) AS files,
-                            (SELECT COUNT(*) FROM issue) AS issues,
+                            (SELECT COUNT(*) FROM issue) + %s AS issues,
                             (SELECT COUNT(*) FROM task WHERE state = 'copied') AS copied,
                             (SELECT COUNT(*) FROM task WHERE state = 'failed') AS errors,
                             (SELECT COUNT(*) FROM task WHERE state = 'queued') + %s AS queued,
@@ -232,7 +241,8 @@ public final class JobJournal {
                              WHERE state IN ('copied', 'archived', 'optimized')) AS processed_bytes,
                             (SELECT COALESCE(SUM(%s), 0) FROM task WHERE state IN ('copied', 'optimized')) + %s AS result_bytes
                      FROM job WHERE singleton = 1
-                     """.formatted(tokenColumn, pauseRequested, progressive, images, documents, zipQueued, zipActivity, fileBytes, zipBytes))) {
+                     """.formatted(tokenColumn, pauseRequested, progressive, images, documents, verificationIssues,
+                             zipQueued, zipActivity, fileBytes, zipBytes))) {
                 if (!result.next()) {
                     throw new IOException("В журнале отсутствует сохранённое задание.");
                 }
@@ -327,6 +337,7 @@ public final class JobJournal {
             statement.execute("CREATE TABLE issue (ordinal INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, reason TEXT NOT NULL)");
             statement.execute("CREATE TABLE tool (name TEXT PRIMARY KEY, version TEXT NOT NULL)");
             ZipJournal.createSchema(statement);
+            OutputVerification.createSchema(statement);
         }
     }
 

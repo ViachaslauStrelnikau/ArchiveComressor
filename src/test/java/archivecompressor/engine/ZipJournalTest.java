@@ -9,6 +9,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 class ZipJournalTest {
@@ -46,7 +47,7 @@ class ZipJournalTest {
                 assertEquals("foreign content", Files.readString(conflict));
             }
         }
-        var result = new CopyJob().resume(output);
+        var result = new CopyJob(event -> {}, true).resume(output);
 
         assertEquals("completed_with_exceptions", result.state());
         assertEquals(1, result.archived());
@@ -55,6 +56,9 @@ class ZipJournalTest {
         assertFalse(Files.exists(output.resolve("Договор.txt")));
         assertEquals("foreign content", Files.readString(output.resolve("Отчёты/Итог.zip")));
         assertEquals("existing archive", Files.readString(output.resolve("ДоГоВоР.ZIP")));
+        String report = Files.readString(result.report().orElseThrow());
+        assertTrue(report.lines().anyMatch(row -> row.contains("Итог.txt") && row.contains("Выходной файл не создан.")));
+        assertFalse(report.lines().anyMatch(row -> row.contains("Договор-2.zip") && row.contains("Выходной файл отсутствует.")));
     }
 
     @Test

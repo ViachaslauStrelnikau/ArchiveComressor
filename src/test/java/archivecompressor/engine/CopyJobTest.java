@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
@@ -66,6 +67,46 @@ class CopyJobTest {
         assertEquals(originalHash, VerifiedCopy.hash(input.resolve("файл.txt")));
         assertEquals(Files.getLastModifiedTime(input.resolve("файл.txt")), Files.getLastModifiedTime(output.resolve("файл.txt")));
         assertTrue(Files.isDirectory(output.resolve("пустая папка")));
+    }
+
+    @Test
+    void finalVerificationAcceptsAnEmptyFile() throws Exception {
+        Files.writeString(input.resolve("файл.txt"), "");
+        var outcome = new CopyJob(event -> {}, true).start(
+                input, output, CompressionSettings.DEFAULT, Parallelism.AUTO, "test");
+
+        assertEquals("completed", outcome.state());
+        assertEquals(0, Files.size(output.resolve("файл.txt")));
+        assertEquals(0, outcome.issues());
+    }
+
+    @Test
+    void finalVerificationReportsMissingFilesDirectoriesAndChangedSizes() throws Exception {
+        Files.writeString(input.resolve("ещё файл.txt"), "данные");
+        var verifying = new CopyJob(event -> {
+            if (event instanceof JobEvent.Finished finished) {
+                try {
+                    if (finished.relativePath().equals(Path.of("файл.txt"))) {
+                        Files.writeString(output.resolve(finished.relativePath()), "");
+                        Files.delete(output.resolve("пустая папка"));
+                    } else {
+                        Files.delete(output.resolve(finished.relativePath()));
+                    }
+                } catch (IOException ex) {
+                    throw new UncheckedIOException(ex);
+                }
+            }
+        }, true);
+
+        var outcome = verifying.start(input, output, CompressionSettings.DEFAULT, Parallelism.AUTO, "test");
+
+        assertEquals("completed_with_exceptions", outcome.state());
+        assertEquals(3, outcome.issues());
+        String report = Files.readString(outcome.report().orElseThrow());
+        assertTrue(report.contains("Проверка результата"));
+        assertTrue(report.lines().anyMatch(row -> row.contains("ещё файл.txt") && row.contains("Выходной файл отсутствует.")));
+        assertTrue(report.lines().anyMatch(row -> row.contains("пустая папка") && row.contains("Выходная папка отсутствует.")));
+        assertTrue(report.lines().anyMatch(row -> row.contains("\"файл.txt\"") && row.contains("найдено 0")));
     }
 
     @Test

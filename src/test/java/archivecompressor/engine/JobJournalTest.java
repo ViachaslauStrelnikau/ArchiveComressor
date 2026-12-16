@@ -55,12 +55,35 @@ class JobJournalTest {
             statement.execute("ALTER TABLE job DROP COLUMN jpeg_progressive");
             statement.execute("ALTER TABLE job DROP COLUMN compress_images");
             statement.execute("ALTER TABLE job DROP COLUMN compress_documents");
+            statement.execute("DROP TABLE verification_issue");
             statement.execute("PRAGMA user_version = 7");
         }
         assertTrue(JobJournal.status(output).compression().jpegProgressive());
         try (var ignored = JobJournal.openForExecution(workspace)) {
             assertTrue(JobJournal.status(output).compression().jpegProgressive());
         }
+    }
+
+    @Test
+    void migratesVersionNineWithoutChangingCompressionSettings() throws Exception {
+        Path output = temporary.resolve("Прежний архив");
+        var compression = new CompressionSettings(OptionalInt.empty(), CompressionSettings.VideoQuality.ORIGINAL,
+                false, false, false);
+        start(sample(output), compression, Parallelism.AUTO, "test");
+        var workspace = JobWorkspace.forDestination(output);
+        try (var connection = JobJournal.connect(workspace.journal(), false);
+             var statement = connection.createStatement()) {
+            statement.execute("DROP TABLE verification_issue");
+            statement.execute("PRAGMA user_version = 9");
+        }
+        assertEquals(0, JobJournal.status(output).issues());
+        try (var connection = JobJournal.openForExecution(workspace);
+             var statement = connection.createStatement();
+             var rows = statement.executeQuery("SELECT COUNT(*) FROM verification_issue")) {
+            assertTrue(rows.next());
+            assertEquals(0, rows.getInt(1));
+        }
+        assertEquals(compression, JobJournal.status(output).compression());
     }
 
     @Test

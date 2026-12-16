@@ -61,6 +61,7 @@ final class ArchiveWindow extends JFrame {
     private final JSpinner quality = new JSpinner(new SpinnerNumberModel(80, 70, 100, 1));
     private final JCheckBox progressive = new JCheckBox("Прогрессивный", true);
     private final JCheckBox compressDocuments = new JCheckBox("Сжимать документы в ZIP", true);
+    private final JCheckBox verifyOutput = new JCheckBox("Проверить результирующий архив", true);
     private final JCheckBox compressImages = new JCheckBox("Сжимать", true);
     private final JCheckBox video = new JCheckBox("Сжимать", true);
     private final JTextField jobs = new JTextField(AUTO, 5);
@@ -192,9 +193,10 @@ final class ArchiveWindow extends JFrame {
         split.setResizeWeight(.65);
         split.setBorder(null);
         results.add(split, BorderLayout.CENTER);
-        var footer = new JPanel(new FlowLayout(FlowLayout.TRAILING, 0, 0));
+        var footer = new JPanel(new BorderLayout(8, 0));
         footer.setOpaque(false);
-        footer.add(report);
+        footer.add(verifyOutput, BorderLayout.LINE_START);
+        footer.add(report, BorderLayout.LINE_END);
         results.add(footer, BorderLayout.SOUTH);
         root.add(results, BorderLayout.CENTER);
         return root;
@@ -391,7 +393,7 @@ final class ArchiveWindow extends JFrame {
             status.setText(continuing ? "Восстановление задания" : "Подготовка задания");
             overall.setIndeterminate(true);
             refreshControls();
-            var engine = new CopyJob(events::add);
+            var engine = new CopyJob(events::add, verifyOutput.isSelected());
             background(() -> continuing ? engine.resume(destination, Optional.of(chosen.jobs()), token)
                     : engine.start(prepared.archive(), chosen.compression(), chosen.jobs(), version, token, mode),
                     result -> finished(result), this::operationFailed);
@@ -706,6 +708,7 @@ final class ArchiveWindow extends JFrame {
         stop.setEnabled(phase == Phase.RUNNING || phase == Phase.PAUSING);
         resume.setEnabled(editable && unfinished);
         report.setEnabled(saved != null && saved.snapshot().report().isPresent());
+        verifyOutput.setEnabled(editable);
     }
 
     private void openReport() {

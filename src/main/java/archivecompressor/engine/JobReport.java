@@ -42,16 +42,27 @@ final class JobReport {
                                          THEN (SELECT version FROM tool WHERE name = 'oxipng')
                                      WHEN task.state = 'optimized' AND task.category = 'VIDEO'
                                          THEN (SELECT version FROM tool WHERE name = 'ffmpeg')
-                                     END AS tool_version, task.result_bytes AS file_bytes
+                                     END AS tool_version, task.result_bytes AS file_bytes,
+                                verification.detail AS verification
                          FROM task LEFT JOIN zip_group archive ON archive.id = task.archive_ref AND task.state = 'archived'
+                         LEFT JOIN verification_issue verification
+                           ON verification.kind = 'file' AND verification.ordinal = task.ordinal
                          UNION ALL
-                         SELECT path, NULL, NULL, 'excluded', NULL, reason, NULL, NULL, NULL, NULL, NULL FROM issue
+                         SELECT issue.path, verification.path, NULL, 'excluded', NULL, issue.reason,
+                                NULL, NULL, NULL, NULL, NULL, verification.detail
+                         FROM issue LEFT JOIN verification_issue verification
+                           ON verification.kind = 'directory' AND verification.path = issue.path
+                         UNION ALL
+                         SELECT path, path, NULL, 'verification_issue', NULL, NULL,
+                                NULL, NULL, NULL, NULL, NULL, detail
+                         FROM verification_issue v
+                         WHERE kind = 'directory' AND NOT EXISTS (SELECT 1 FROM issue WHERE path = v.path)
                          ORDER BY input_path
                          """)) {
                 writer.write('\ufeff');
                 writer.write(row("Исходный путь", "Путь результата", "Исходных байт", "Действие",
                         "Причина", "SHA-256", "Версия", "Байт в ZIP", "Экономия ZIP, байт", "Версия инструмента",
-                        "Байт в выходном файле"));
+                        "Байт в выходном файле", "Проверка результата"));
                 while (rows.next()) {
                     String state = rows.getString("state");
                     String archive = rows.getString("archive_path");
@@ -59,11 +70,12 @@ final class JobReport {
                     String input = rows.getString("input_path");
                     String output = archive == null ? rows.getString("output_path")
                             : archive + "#" + Path.of(input).getFileName();
-                    writer.write(row(input, completed ? output : null,
+                    String verification = rows.getString("verification");
+                    writer.write(row(input, completed || verification != null ? output : null,
                             rows.getString("size"), state, rows.getString("error_code"),
                             completed ? rows.getString("output_hash") : null, version,
                             rows.getString("result_bytes"), rows.getString("saved_bytes"), rows.getString("tool_version"),
-                            completed ? rows.getString("file_bytes") : null));
+                            completed ? rows.getString("file_bytes") : null, verification));
                 }
             }
             Files.move(temporary, target, ATOMIC_MOVE, REPLACE_EXISTING);

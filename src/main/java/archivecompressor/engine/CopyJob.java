@@ -54,17 +54,24 @@ public final class CopyJob {
     }
 
     public CopyJob(Consumer<JobEvent> events) {
-        this(VerifiedCopy::stage, path -> Files.getFileStore(path).getUsableSpace(), events);
+        this(events, false);
+    }
+
+    public CopyJob(Consumer<JobEvent> events, boolean verifyOutput) {
+        this(VerifiedCopy::stage, path -> Files.getFileStore(path).getUsableSpace(), events, verifyOutput);
     }
 
     CopyJob(Stager stager, Space space) {
-        this((input, file, temporary, progress) -> stager.stage(input, file, temporary), space, event -> {});
+        this((input, file, temporary, progress) -> stager.stage(input, file, temporary), space, event -> {}, false);
     }
 
-    private CopyJob(ProgressStager stager, Space space, Consumer<JobEvent> events) {
+    private final boolean verifyOutput;
+
+    private CopyJob(ProgressStager stager, Space space, Consumer<JobEvent> events, boolean verifyOutput) {
         this.stager = stager;
         this.space = space;
         this.events = events;
+        this.verifyOutput = verifyOutput;
     }
 
     public JobJournal.Snapshot start(Path input, Path output, CompressionSettings compression, Parallelism jobs, String version)
@@ -173,6 +180,7 @@ public final class CopyJob {
             boolean overwrite = JobJournal.overwriteExisting(connection);
             var journal = new JournalTasks(connection);
             journal.startRun(jobs);
+            OutputVerification.clear(connection);
             Path stage = workspace.serviceDirectory().resolve("pending");
             VerifiedCopy.ensureDirectory(workspace.serviceDirectory(), Path.of("pending"), true);
             for (Path directory : journal.directories()) {
@@ -195,6 +203,12 @@ public final class CopyJob {
                 pending = drain(journal, roots, stage, jobs, cancellation, stored.jobId(),
                         LosslessImage.configured(stored.tools()), NativeTools.jpegProfile(stored.tools()),
                         stored.compression(), NativeTools.videoAvailable(stored.tools()), overwrite);
+            }
+            if (pending == null && verifyOutput) {
+                pending = OutputVerification.check(connection, roots.output(), journal, cancellation);
+                if (pending != null) {
+                    OutputVerification.clear(connection);
+                }
             }
             var latest = JobJournal.read(workspace);
             JobReport.write(workspace, connection, stored.engineVersion());
