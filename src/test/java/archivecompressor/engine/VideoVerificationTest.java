@@ -12,6 +12,23 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class VideoVerificationTest {
     @Test
+    void acceptsTheDecoderDefaultOnlyWhenAbsentHevcSignalingWasVerified() {
+        String range = "streams.stream.0.color_range";
+        var source = new HashMap<>(Map.of(range, "unknown"));
+        var candidate = new HashMap<>(Map.of(range, "tv", "streams.stream.0.codec_tag_string", "hvc1"));
+        var rate = new VideoProbe.Rate(30, 1);
+        var video = new VideoProbe.Candidate(0, List.of(), List.of(), 320, 240, rate, rate, false);
+
+        assertFalse(VideoVerification.matchesMetadata(source, candidate, video, false));
+        assertTrue(VideoVerification.matchesMetadata(source, candidate, video, false, true));
+        candidate.put(range, "pc");
+        assertFalse(VideoVerification.matchesMetadata(source, candidate, video, false, true));
+        source.put(range, "pc");
+        candidate.put(range, "tv");
+        assertFalse(VideoVerification.matchesMetadata(source, candidate, video, false, true));
+    }
+
+    @Test
     void allowsOnlyExpectedTrackDefaultsWhenConvertingQuickTime() {
         var source = new HashMap<>(Map.of("format.tags.major_brand", "qt  ", "streams.stream.0.tags.vendor_id", "FFMP"));
         var candidate = new HashMap<>(Map.of("format.tags.major_brand", "isom", "streams.stream.0.tags.language", "und",

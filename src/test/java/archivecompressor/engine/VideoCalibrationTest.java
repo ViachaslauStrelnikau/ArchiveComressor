@@ -4,11 +4,25 @@ import org.junit.jupiter.api.Test;
 
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class VideoCalibrationTest {
+    @Test
+    void leavesExplicitRangeAndColorDescriptionOnTheNormalEncodingPath() {
+        assertTrue(VideoCalibration.hasUnspecifiedColorSignal(Map.of(
+                "streams.stream.0.color_range", "unknown", "streams.stream.0.color_space", "unspecified"), 0));
+        for (String range : new String[]{"tv", "pc"}) {
+            assertFalse(VideoCalibration.hasUnspecifiedColorSignal(Map.of("streams.stream.0.color_range", range), 0));
+        }
+        assertFalse(VideoCalibration.hasUnspecifiedColorSignal(Map.of(
+                "streams.stream.0.color_range", "unknown", "streams.stream.0.color_primaries", "bt709"), 0));
+    }
+
     @Test
     void routesVideoByContainerToolAvailabilityAndDiskBudget() {
         var high = CompressionSettings.VideoQuality.HIGH;

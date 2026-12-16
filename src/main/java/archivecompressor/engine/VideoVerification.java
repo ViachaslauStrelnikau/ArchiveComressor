@@ -35,13 +35,15 @@ final class VideoVerification {
 
     private VideoVerification() {}
 
-    static Measured verify(Path ffmpeg, Path ffprobe, Path input, Path candidate, Path work, int cpu) throws IOException {
+    static Measured verify(Path ffmpeg, Path ffprobe, Path input, Path candidate, Path work, int cpu,
+                           boolean verifiedUnspecifiedSignal) throws IOException {
         var sourceFields = VideoProbe.readReport(ffprobe, input, work);
         var candidateFields = VideoProbe.readReport(ffprobe, candidate, work);
         var source = VideoProbe.classify(sourceFields, false).orElseThrow(() -> failure("video_unsupported_source", input));
         var encoded = VideoProbe.classify(candidateFields, true).orElseThrow(() -> failure("video_unsupported_result", candidate));
         if (!matchesLayout(source, encoded)
-                || !matchesMetadata(remap(sourceFields, source), candidateFields, encoded, source.hasTimecode())) {
+                || !matchesMetadata(remap(sourceFields, source), candidateFields, encoded, source.hasTimecode(),
+                        verifiedUnspecifiedSignal)) {
             throw failure("video_streams_changed", candidate);
         }
         var sourceTimeline = VideoTimeline.inspect(ffprobe, input, work, source, cpu);
@@ -93,10 +95,31 @@ final class VideoVerification {
 
     static boolean matchesMetadata(Map<String, String> source, Map<String, String> candidate, VideoProbe.Candidate streams,
                                    boolean ignoreTimecode) {
+        return matchesMetadata(source, candidate, streams, ignoreTimecode, false);
+    }
+
+    static boolean matchesMetadata(Map<String, String> source, Map<String, String> candidate, VideoProbe.Candidate streams,
+                                   boolean ignoreTimecode, boolean verifiedUnspecifiedSignal) {
         if (!same(source, candidate, "format.", List.of("start_time", "duration"))) {
             return false;
         }
         String video = "streams.stream." + streams.videoTrack() + ".";
+        String range = video + "color_range";
+        if (verifiedUnspecifiedSignal && VideoCalibration.hasUnspecifiedColorSignal(source, streams.videoTrack())
+                && "tv".equals(candidate.get(range))) {
+            // FFmpeg's HEVC decoder reports limited range even when the SPS carries no signal type.
+            candidate = new java.util.HashMap<>(candidate);
+            if (source.containsKey(range)) {
+                candidate.put(range, source.get(range));
+            } else {
+                candidate.remove(range);
+            }
+        }
+        return matchesStreamMetadata(source, candidate, streams, ignoreTimecode, video);
+    }
+
+    private static boolean matchesStreamMetadata(Map<String, String> source, Map<String, String> candidate,
+                                                 VideoProbe.Candidate streams, boolean ignoreTimecode, String video) {
         if (!same(source, candidate, video, VIDEO_PARAMETERS) || !same(source, candidate, video, TIMING)
                 || !"hvc1".equals(candidate.get(video + "codec_tag_string"))) {
             return false;

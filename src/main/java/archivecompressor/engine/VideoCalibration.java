@@ -106,8 +106,18 @@ final class VideoCalibration {
         if (!VideoQualityGate.savesEnough(Files.size(input), Files.size(candidate))) {
             throw new VerifiedCopy.CopyFailure("video_no_savings", input);
         }
+        boolean unspecifiedSignal = hasUnspecifiedColorSignal(fields, stream.videoTrack());
+        if (unspecifiedSignal) {
+            HevcRangeSignal.preserveUnspecified(ffmpeg, candidate, work);
+        }
         progress.accept("video_verify");
-        return VideoVerification.verify(ffmpeg, ffprobe, input, candidate, work, cpu);
+        return VideoVerification.verify(ffmpeg, ffprobe, input, candidate, work, cpu, unspecifiedSignal);
+    }
+
+    static boolean hasUnspecifiedColorSignal(Map<String, String> fields, int track) {
+        String prefix = "streams.stream." + track + ".";
+        return COLOR_OPTIONS.keySet().stream().allMatch(key ->
+                List.of("unknown", "unspecified").contains(fields.getOrDefault(prefix + key, "unknown")));
     }
 
     private static void encode(Path ffmpeg, Path input, Path output, Path work, int crf, Map<String, String> fields,

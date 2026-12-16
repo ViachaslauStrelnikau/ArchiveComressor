@@ -71,3 +71,16 @@ The following table lists the other fields that differed for both clips. The sou
 | `format.size`, bytes | 500,851,391 → 199,598,433 | 552,760,269 → 315,864,814 |
 | `format.bit_rate`, bit/s | 71,118,891 → 28,342,178 | 71,176,119 → 40,672,300 |
 | `streams.stream.0.bit_rate`, bit/s | 71,115,784 → 28,335,549 | 71,173,021 → 40,665,393 |
+
+## Retest with range signaling preserved
+
+The [FFmpeg 9.1 x265 wrapper](https://raw.githubusercontent.com/FFmpeg/FFmpeg/74e4393595/libavcodec/libx265.c) writes video-signal information for the default limited range. For inputs with no range or color description, the engine now removes that declaration from the temporary MP4's HEVC SPS. It checks the resulting SPS and checks that the sample entry contains no color box. The [FFmpeg HEVC decoder](https://raw.githubusercontent.com/FFmpeg/FFmpeg/74e4393595/libavcodec/hevc/hevcdec.c) still reports `tv` for an SPS without the declaration. The verifier accepts that decoder default only after confirming the declaration is absent. Explicit range, color description, frame timeline, and quality checks retain their prior requirements.
+
+The production encoding and verification methods ran on both complete reference clips with FFmpeg 9.1, x265 `slow` at CRF 16, and the original single-job thread budget. Both outputs had `video_signal_type_present_flag=0` and passed all checks. The VMAF v0.6.1 scores cover every frame.
+
+| Frames | Source bytes | HEVC bytes | Savings | VMAF mean | VMAF 5th percentile |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 3,377 | 500,851,391 | 199,598,433 | 60.15% | 97.4933 | 94.6599 |
+| 3,724 | 552,760,269 | 315,864,814 | 42.86% | 95.1246 | 93.4941 |
+
+An eight-frame smoke test confirmed that the header correction preserves all coded-packet SHA-256 hashes and timestamps. The rebuilt console package separately verified HEVC outputs from synthetic unspecified-range and limited-range inputs. Their output SPS signal flags were 0 and 1 respectively. The reference input paths and SHA-256 hashes matched before and after the retest. A new performance comparison of `jobs=1` and `jobs=auto` with successful real HEVC outputs remains open.
