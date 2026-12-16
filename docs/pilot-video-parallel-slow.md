@@ -26,7 +26,7 @@ Elapsed time covers startup, analysis, encoding, verification, fallback copying 
 
 The auto job started both encodes before either finished. It took 89.4% longer, used 40.8% more CPU time and reached 30.8% higher peak committed memory. The sample is one pair of runs in a fixed order with no cache reset. It does not support a general recommendation about the default job count.
 
-Both modes rejected both HEVC candidates with `video_streams_changed` before VMAF. The four published copies matched their respective input SHA-256 hashes, so published output quality and size were identical. The metadata differences that caused rejection remain to be diagnosed.
+Both modes rejected both HEVC candidates with `video_streams_changed` before VMAF. The four published copies matched their respective input SHA-256 hashes, so published output quality and size were identical. [The diagnosis below](#stream-metadata-diagnosis) identifies the rejected field.
 
 ## Separate HEVC quality control
 
@@ -38,3 +38,36 @@ Two generated H.264 controls with explicit BT.709 limited-range metadata were ru
 | 640 × 360 | 99.8295 | 99.4967 | 56.88% |
 
 The controls passed the mean and fifth-percentile thresholds of 90 and the savings threshold of 15%. Their timings are excluded from the full-clip performance table. A larger run with real clips that publish HEVC remains open, along with target-workstation playback checks.
+
+## Stream metadata diagnosis
+
+The encoder and verifier from the same packaged build reproduced the two full candidates with the `jobs=1` settings, x265 `slow`, CRF 16, and a 19-thread budget. Both candidates passed the stream-layout comparison. Both failed the metadata comparison because `streams.stream.0.color_range` changed from `unknown` to `tv`. Reverting only that field in a copy of the probe data made the original metadata function return true for each candidate. The production verifier returned `video_streams_changed` for both actual files and stopped before the full timeline and VMAF checks. The input paths and SHA-256 hashes matched before and after the diagnosis.
+
+FFmpeg's header trace showed the same signaling change in both clips. In each H.264 source, `video_signal_type_present_flag=0` and the range flag is absent. In each HEVC candidate, `video_signal_type_present_flag=1` and `video_full_range_flag=0`, which signals limited range. Both sources and candidates had `vui_parameters_present_flag=1`. The candidates declared no color description (`colour_description_present_flag=0`). Resolution, aspect ratio fields, frame rate, duration, stream timing, chroma location, and the reported color space, transfer, and primaries matched.
+
+The following table lists the other fields that differed for both clips. The source and temporary file path in `format.filename` also differed.
+
+| Probe field | Both originals | Both HEVC candidates |
+| --- | --- | --- |
+| `format.tags.compatible_brands` | `isomiso2avc1mp41` | `isomiso2mp41` |
+| `format.tags.encoder` | `Lavf56.15.102` | `Lavf63.16.100` |
+| `streams.stream.0.bits_per_raw_sample` | `8` | `N/A` |
+| `streams.stream.0.codec_long_name` | `H.264 / AVC / MPEG-4 AVC / MPEG-4 part 10` | `H.265 / HEVC (High Efficiency Video Coding)` |
+| `streams.stream.0.codec_name` | `h264` | `hevc` |
+| `streams.stream.0.codec_tag` | `0x31637661` | `0x31637668` |
+| `streams.stream.0.codec_tag_string` | `avc1` | `hvc1` |
+| `streams.stream.0.extradata_size` | `38` | `2506` |
+| `streams.stream.0.has_b_frames` | `0` | `2` |
+| `streams.stream.0.is_avc` | `true` | Absent |
+| `streams.stream.0.level` | `50` | `123` |
+| `streams.stream.0.mime_codec_string` | `avc1.640032` | Absent |
+| `streams.stream.0.nal_length_size` | `4` | Absent |
+| `streams.stream.0.profile` | `High` | `Main` |
+| `streams.stream.0.tags.encoder` | Absent | `Lavc63.24.100 libx265` |
+| `streams.stream.0.view_ids_available`, `view_pos_available` | Absent | Empty |
+
+| Probe field | 3,377-frame original → HEVC | 3,724-frame original → HEVC |
+| --- | ---: | ---: |
+| `format.size`, bytes | 500,851,391 → 199,598,433 | 552,760,269 → 315,864,814 |
+| `format.bit_rate`, bit/s | 71,118,891 → 28,342,178 | 71,176,119 → 40,672,300 |
+| `streams.stream.0.bit_rate`, bit/s | 71,115,784 → 28,335,549 | 71,173,021 → 40,665,393 |
