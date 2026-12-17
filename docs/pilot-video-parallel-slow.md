@@ -83,4 +83,27 @@ The production encoding and verification methods ran on both complete reference 
 | 3,377 | 500,851,391 | 199,598,433 | 60.15% | 97.4933 | 94.6599 |
 | 3,724 | 552,760,269 | 315,864,814 | 42.86% | 95.1246 | 93.4941 |
 
-An eight-frame smoke test confirmed that the header correction preserves all coded-packet SHA-256 hashes and timestamps. The rebuilt console package separately verified HEVC outputs from synthetic unspecified-range and limited-range inputs. Their output SPS signal flags were 0 and 1 respectively. The reference input paths and SHA-256 hashes matched before and after the retest. A new performance comparison of `jobs=1` and `jobs=auto` with successful real HEVC outputs remains open.
+An eight-frame smoke test confirmed that the header correction preserves all coded-packet SHA-256 hashes and timestamps. The rebuilt console package separately verified HEVC outputs from synthetic unspecified-range and limited-range inputs. Their output SPS signal flags were 0 and 1 respectively. The reference input paths and SHA-256 hashes matched before and after the retest.
+
+## Packaged comparison after the range fix
+
+The EXE containing `57864bd` matched SHA-256 `02ee385cbe1dfcc7b13ff3c6f5b17691bf132f3216c6d4ae2f85b592ed5041e5`. The two runs used the same reference copies, the bundled FFmpeg 9.1, x265 `slow` at CRF 16, and separate output folders. The sequential run came first. Timing includes analysis, encoding, verification, and publication. The independent VMAF checks ran after timing stopped. Both modes published verified HEVC for both clips.
+
+| Metric | jobs=1 | jobs=auto |
+| --- | ---: | ---: |
+| End-to-end time, seconds | 493.37 | 520.02 |
+| Job CPU time, seconds | 4,543.52 | 4,709.55 |
+| Average CPU share of 20 logical processors | 46.05% | 45.28% |
+| Peak job memory, MiB committed | 1,487.82 | 1,885.71 |
+| Input throughput, MiB/s | 2.04 | 1.93 |
+| Job reads / writes, MiB/s | 19.35 / 1.01 | 18.36 / 0.95 |
+| D: volume reads / writes, MiB/s | 0.49 / 2.75 | <0.001 / 0.96 |
+
+The auto job started both encodes before either finished. It took 26.65 seconds longer, used 3.65% more CPU time, and reached 26.74% higher peak committed memory. This was one run per mode in a fixed order without a cache reset. Volume throughput includes Windows caching and other disk activity.
+
+| Frames | VMAF mean, both modes | VMAF fifth percentile, both modes | Savings, both modes |
+| ---: | ---: | ---: | ---: |
+| 3,377 | 97.4933 | 94.6599 | 60.15% |
+| 3,724 | 95.1246 | 93.4941 | 42.86% |
+
+VMAF v0.6.1 covered every frame of each published output. Each auto result was one byte smaller than its sequential counterpart. All four outputs preserved unspecified range signaling and matched the SHA-256 values in their CSV reports. The source paths and hashes matched before and after the benchmark. Broader performance and playback acceptance remain open.
