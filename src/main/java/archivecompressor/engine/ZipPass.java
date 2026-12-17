@@ -18,10 +18,14 @@ final class ZipPass {
     private final Consumer<JobEvent> events;
     private final String jobId;
     private final boolean overwrite;
+    private final CopyJob.Publisher publisher;
+    private final java.util.function.IntToLongFunction retryDelay;
     private final java.util.Map<Long, Integer> sourceRetries = new java.util.HashMap<>();
+    private final java.util.Map<Long, Integer> ioRetries = new java.util.HashMap<>();
+    private final java.util.Map<Long, Long> retryAfter = new java.util.HashMap<>();
 
     ZipPass(ZipJournal journal, JournalTasks tasks, ArchivePaths roots, Path stage, Consumer<JobEvent> events, String jobId,
-            boolean overwrite) {
+            boolean overwrite, CopyJob.Publisher publisher, java.util.function.IntToLongFunction retryDelay) {
         this.journal = journal;
         this.tasks = tasks;
         this.roots = roots;
@@ -29,14 +33,16 @@ final class ZipPass {
         this.events = events;
         this.jobId = jobId;
         this.overwrite = overwrite;
+        this.publisher = publisher;
+        this.retryDelay = retryDelay;
     }
 
     String run(String pinnedVersion, Parallelism jobs, CopyJob.Cancellation cancellation) throws IOException, SQLException {
         recover("archived");
         recover("publishing");
         recover("staging");
-        var pending = journal.first("queued", 0);
-        if (pending.isEmpty()) {
+        var pending = nextReady();
+        if (pending.isEmpty() && journal.first("queued", 0).isEmpty()) {
             return null;
         }
         Path directory = NativeTools.configuredDirectory();
@@ -62,8 +68,8 @@ final class ZipPass {
                         try {
                             group = journal.refresh(group, tasks, roots.input());
                         } catch (IOException ex) {
-                            fallback(group, reason(ex));
-                            pending = journal.first("queued", 0);
+                            if (!scheduleRetry(group, ex)) fallback(group, reason(ex));
+                            pending = nextReady();
                             continue;
                         }
                         long free = Files.getFileStore(stage).getUsableSpace();
@@ -84,9 +90,14 @@ final class ZipPass {
                             active++;
                             reserved += 2 * group.bytes();
                         }
-                        pending = journal.first("queued", 0);
+                        pending = nextReady();
                     }
                     if (active == 0) {
+                        if (!pausing && pending.isEmpty() && journal.first("queued", 0).isPresent()) {
+                            Thread.sleep(100);
+                            pending = nextReady();
+                            continue;
+                        }
                         if (pausing || pending.isEmpty()) {
                             return pausing ? "paused" : null;
                         }
@@ -98,7 +109,7 @@ final class ZipPass {
                         active--;
                         reserved -= 2 * result.group().bytes();
                         publish(result);
-                        if (pending.isEmpty()) pending = journal.first("queued", 0);
+                        if (pending.isEmpty()) pending = nextReady();
                     }
                 }
                 return "stopped";
@@ -132,6 +143,7 @@ final class ZipPass {
     private void publish(Staged staged) throws SQLException, IOException {
         var group = staged.group();
         Path candidate = partial(group);
+        boolean publicationStarted = false;
         try {
             if (staged.error() != null) {
                 throw staged.error();
@@ -144,11 +156,30 @@ final class ZipPass {
                     throw new VerifiedCopy.CopyFailure("source_changed", source);
             }
             journal.beforePublication(group, result.candidate(), result.sourceHashes());
-            VerifiedCopy.publish(candidate, target, overwrite);
+            publicationStarted = true;
+            publisher.publish(candidate, target, overwrite);
             journal.finish(group, "archived", "archived", null);
             events.accept(new JobEvent.Finished(jobId, -group.id(), group.output(), "archived", null));
         } catch (IOException ex) {
-            if (ex instanceof VerifiedCopy.CopyFailure failure && failure.code.equals("source_changed")
+            boolean safeToRetry = !publicationStarted;
+            if (publicationStarted && TransientIoRetry.isTransient(ex)) {
+                try {
+                    Path target = VerifiedCopy.destination(roots.output(), group.output(), false);
+                    if (VerifiedCopy.matches(target, staged.prepared().candidate().sha256())) {
+                        journal.finish(group, "archived", "archived", null);
+                        events.accept(new JobEvent.Finished(jobId, -group.id(), group.output(), "archived", null));
+                        return;
+                    }
+                    safeToRetry = Files.notExists(target, java.nio.file.LinkOption.NOFOLLOW_LINKS);
+                } catch (IOException ignored) {
+                    safeToRetry = false;
+                }
+            }
+            if (safeToRetry && scheduleRetry(group, ex)) {
+                journal.state(group, "queued");
+            } else if (publicationStarted && TransientIoRetry.isTransient(ex) && !safeToRetry) {
+                journal.finish(group, "failed", "failed", "output_conflict");
+            } else if (ex instanceof VerifiedCopy.CopyFailure failure && failure.code.equals("source_changed")
                     && sourceRetries.merge(group.id(), 1, Integer::sum) <= 2) {
                 journal.state(group, "queued");
             } else {
@@ -157,6 +188,29 @@ final class ZipPass {
         } finally {
             Files.deleteIfExists(candidate);
         }
+    }
+
+    private java.util.Optional<ZipJournal.Group> nextReady() throws SQLException {
+        long after = 0;
+        for (var group = journal.first("queued", after); group.isPresent(); group = journal.first("queued", after)) {
+            var value = group.orElseThrow();
+            after = value.id();
+            Long deadline = retryAfter.get(after);
+            if (deadline == null || System.nanoTime() - deadline >= 0) return group;
+        }
+        return java.util.Optional.empty();
+    }
+
+    private boolean scheduleRetry(ZipJournal.Group group, IOException error) {
+        if (!TransientIoRetry.isTransient(error)) return false;
+        int failures = ioRetries.merge(group.id(), 1, Integer::sum);
+        if (failures >= TransientIoRetry.MAX_ATTEMPTS) {
+            retryAfter.remove(group.id());
+            return false;
+        }
+        retryAfter.put(group.id(), System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(retryDelay.applyAsLong(failures)));
+        progress(group, "retry_wait");
+        return true;
     }
 
     private void progress(ZipJournal.Group group, String phase) {
@@ -207,6 +261,7 @@ final class ZipPass {
     }
 
     private static String reason(IOException ex) {
-        return ex instanceof VerifiedCopy.CopyFailure failure ? failure.code : "zip_io_error";
+        return ex instanceof VerifiedCopy.CopyFailure failure ? failure.code
+                : TransientIoRetry.isTransient(ex) ? TransientIoRetry.errorCode(ex) : "zip_io_error";
     }
 }

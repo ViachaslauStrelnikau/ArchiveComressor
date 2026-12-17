@@ -85,7 +85,11 @@ public final class ArchivePlanner {
 
     public static boolean hasAlternateStreams(Path path) throws IOException {
         return Files.getFileStore(path.getParent()).supportsFileAttributeView(UserDefinedFileAttributeView.class)
-                && !Files.getFileAttributeView(path, UserDefinedFileAttributeView.class, NOFOLLOW_LINKS).list().isEmpty();
+                && !alternateStreamNames(Files.getFileAttributeView(path, UserDefinedFileAttributeView.class, NOFOLLOW_LINKS).list()).isEmpty();
+    }
+
+    static List<String> alternateStreamNames(List<String> names) {
+        return names.stream().filter(name -> !name.isEmpty()).toList();
     }
 
     private static void addChildren(Path directory, boolean ancestorCollides, ArrayDeque<Child> pending) throws IOException {

@@ -25,6 +25,210 @@ class CopyJobTest {
     private Path output;
     private final CopyJob engine = new CopyJob();
 
+    @Test
+    void retriesTemporaryCopyFailureAndPublishesVerifiedResult() throws Exception {
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var retrying = new CopyJob((root, file, part) -> {
+            if (calls.getAndIncrement() == 0) throw new java.net.SocketTimeoutException("temporary");
+            return VerifiedCopy.stage(root, file, part);
+        }, path -> Long.MAX_VALUE / 4);
+        var settings = new CompressionSettings(CompressionSettings.DEFAULT.jpegQuality(),
+                CompressionSettings.VideoQuality.ORIGINAL, false, false, false);
+
+        var result = retrying.start(input, output, settings, Parallelism.AUTO, "test");
+
+        assertEquals(2, calls.get());
+        assertEquals(0, result.errors());
+        assertEquals(VerifiedCopy.hash(input.resolve("файл.txt")), VerifiedCopy.hash(output.resolve("файл.txt")));
+    }
+
+    @Test
+    void doesNotRetryPermanentCopyFailure() throws Exception {
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var retrying = new CopyJob((root, file, part) -> {
+            calls.incrementAndGet();
+            throw new java.nio.file.AccessDeniedException(file.relativePath().toString());
+        }, path -> Long.MAX_VALUE / 4);
+        var settings = new CompressionSettings(CompressionSettings.DEFAULT.jpegQuality(),
+                CompressionSettings.VideoQuality.ORIGINAL, false, false, false);
+
+        var result = retrying.start(input, output, settings, Parallelism.AUTO, "test");
+
+        assertEquals(1, calls.get());
+        assertEquals(1, result.errors());
+    }
+
+    @Test
+    void reportsTemporaryFailureAfterTenAttempts() throws Exception {
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var retrying = new CopyJob((root, file, part) -> {
+            calls.incrementAndGet();
+            throw new java.net.SocketTimeoutException("temporary");
+        }, path -> Long.MAX_VALUE / 4, event -> {}, VerifiedCopy::publish, failure -> 0);
+        var settings = new CompressionSettings(CompressionSettings.DEFAULT.jpegQuality(),
+                CompressionSettings.VideoQuality.ORIGINAL, false, false, false);
+
+        var result = retrying.start(input, output, settings, Parallelism.AUTO, "test");
+
+        assertEquals(10, calls.get());
+        assertEquals(1, result.errors());
+        assertTrue(Files.readString(result.report().orElseThrow()).contains("network_timeout"));
+        assertFalse(Files.exists(output.resolve("файл.txt")));
+    }
+
+    @Test
+    void stopDuringRetryWaitDoesNotStartAnotherAttempt() throws Exception {
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var cancellation = new CopyJob.Cancellation();
+        var retrying = new CopyJob((root, file, part) -> {
+            calls.incrementAndGet();
+            throw new java.net.SocketTimeoutException("temporary");
+        }, path -> Long.MAX_VALUE / 4, event -> {
+            if (event instanceof JobEvent.Progress progress && progress.stage().equals("retry_wait")) cancellation.stop();
+        });
+        var settings = new CompressionSettings(CompressionSettings.DEFAULT.jpegQuality(),
+                CompressionSettings.VideoQuality.ORIGINAL, false, false, false);
+
+        var result = retrying.start(input, output, settings, Parallelism.AUTO, "test", cancellation);
+
+        assertEquals("stopped", result.state());
+        assertEquals(1, calls.get());
+        assertFalse(Files.exists(output.resolve("файл.txt")));
+    }
+
+    @Test
+    void pauseDuringRetryWaitLeavesFileAvailableForResume() throws Exception {
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var pause = new java.util.concurrent.atomic.AtomicReference<java.util.concurrent.CompletableFuture<Void>>();
+        var retrying = new CopyJob((root, file, part) -> {
+            if (calls.getAndIncrement() == 0) throw new java.net.SocketTimeoutException("temporary");
+            return VerifiedCopy.stage(root, file, part);
+        }, path -> Long.MAX_VALUE / 4, event -> {
+            if (event instanceof JobEvent.Progress progress && progress.stage().equals("retry_wait")) {
+                pause.set(java.util.concurrent.CompletableFuture.runAsync(() -> {
+                    try { JobControl.pause(output); }
+                    catch (Exception ex) { throw new RuntimeException(ex); }
+                }));
+            }
+        });
+        var settings = new CompressionSettings(CompressionSettings.DEFAULT.jpegQuality(),
+                CompressionSettings.VideoQuality.ORIGINAL, false, false, false);
+
+        var paused = retrying.start(input, output, settings, Parallelism.AUTO, "test");
+        pause.get().get(10, java.util.concurrent.TimeUnit.SECONDS);
+        assertEquals("paused", paused.state());
+        assertEquals(1, calls.get());
+        var completed = retrying.resume(output);
+        assertEquals(0, completed.errors());
+        assertEquals(VerifiedCopy.hash(input.resolve("файл.txt")), VerifiedCopy.hash(output.resolve("файл.txt")));
+    }
+
+    @Test
+    void processesOtherFilesWhileWaitingToRetry() throws Exception {
+        Files.writeString(input.resolve("я.txt"), "other file");
+        var calls = new java.util.ArrayList<String>();
+        var retrying = new CopyJob((root, file, part) -> {
+            calls.add(file.relativePath().toString());
+            if (calls.size() == 1) throw new java.net.SocketTimeoutException("temporary");
+            return VerifiedCopy.stage(root, file, part);
+        }, path -> Long.MAX_VALUE / 4);
+        var settings = new CompressionSettings(CompressionSettings.DEFAULT.jpegQuality(),
+                CompressionSettings.VideoQuality.ORIGINAL, false, false, false);
+
+        var result = retrying.start(input, output, settings, new Parallelism(java.util.OptionalInt.of(1)), "test");
+
+        assertEquals(0, result.errors());
+        assertEquals(List.of("файл.txt", "я.txt", "файл.txt"), calls);
+    }
+
+    @Test
+    void retriesTemporaryFailureBeforePublication() throws Exception {
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var retrying = new CopyJob(VerifiedCopy::stage, path -> Long.MAX_VALUE / 4, event -> {}, (part, target, replace) -> {
+            if (calls.getAndIncrement() == 0) throw new java.net.SocketTimeoutException("temporary");
+            VerifiedCopy.publish(part, target, replace);
+        });
+        var settings = new CompressionSettings(CompressionSettings.DEFAULT.jpegQuality(),
+                CompressionSettings.VideoQuality.ORIGINAL, false, false, false);
+
+        var result = retrying.start(input, output, settings, Parallelism.AUTO, "test");
+
+        assertEquals(2, calls.get());
+        assertEquals(0, result.errors());
+        assertEquals(VerifiedCopy.hash(input.resolve("файл.txt")), VerifiedCopy.hash(output.resolve("файл.txt")));
+    }
+
+    @Test
+    void acceptsMatchingPublicationAfterTemporaryMoveError() throws Exception {
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var retrying = new CopyJob(VerifiedCopy::stage, path -> Long.MAX_VALUE / 4, event -> {}, (part, target, replace) -> {
+            calls.incrementAndGet();
+            VerifiedCopy.publish(part, target, replace);
+            throw new java.net.SocketTimeoutException("outcome uncertain");
+        });
+        var settings = new CompressionSettings(CompressionSettings.DEFAULT.jpegQuality(),
+                CompressionSettings.VideoQuality.ORIGINAL, false, false, false);
+
+        var result = retrying.start(input, output, settings, Parallelism.AUTO, "test");
+
+        assertEquals(1, calls.get());
+        assertEquals(0, result.errors());
+        assertEquals(VerifiedCopy.hash(input.resolve("файл.txt")), VerifiedCopy.hash(output.resolve("файл.txt")));
+    }
+
+    @Test
+    void preservesConflictingTargetAfterTemporaryPublicationError() throws Exception {
+        var retrying = new CopyJob(VerifiedCopy::stage, path -> Long.MAX_VALUE / 4, event -> {}, (part, target, replace) -> {
+            Files.writeString(target, "foreign content");
+            throw new java.net.SocketTimeoutException("outcome uncertain");
+        });
+        var settings = new CompressionSettings(CompressionSettings.DEFAULT.jpegQuality(),
+                CompressionSettings.VideoQuality.ORIGINAL, false, false, false);
+
+        var result = retrying.start(input, output, settings, Parallelism.AUTO, "test");
+
+        assertEquals(1, result.errors());
+        assertEquals("foreign content", Files.readString(output.resolve("файл.txt")));
+    }
+
+    @Test
+    void retriesTemporaryZipPublicationFailure() throws Exception {
+        checkZipPublicationRetry(false);
+    }
+
+    @Test
+    void acceptsMatchingZipAfterTemporaryMoveError() throws Exception {
+        checkZipPublicationRetry(true);
+    }
+
+    private void checkZipPublicationRetry(boolean movedBeforeError) throws Exception {
+        Path tools = Path.of("C:/ProgramData/chocolatey/bin");
+        assumeTrue(Files.isRegularFile(tools.resolve("7z.exe")));
+        assumeTrue(!NativeTools.probe(tools, NativeTools.Tool.SEVEN_ZIP).equals(NativeTools.UNAVAILABLE));
+        String oldTools = System.getProperty("archivecompress.tools");
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        try {
+            System.setProperty("archivecompress.tools", tools.toString());
+            var retrying = new CopyJob(VerifiedCopy::stage, path -> Long.MAX_VALUE / 4, event -> {}, (part, target, replace) -> {
+                if (calls.getAndIncrement() == 0) {
+                    if (movedBeforeError) VerifiedCopy.publish(part, target, replace);
+                    throw new java.net.SocketTimeoutException("temporary");
+                }
+                VerifiedCopy.publish(part, target, replace);
+            });
+            var result = retrying.start(input, output, CompressionSettings.DEFAULT, Parallelism.AUTO, "test");
+            assertEquals(1, result.archived());
+            assertEquals(0, result.errors());
+            assertEquals(movedBeforeError ? 1 : 2, calls.get());
+            try (var zip = new java.util.zip.ZipFile(output.resolve("файл.zip").toFile(), java.nio.charset.StandardCharsets.UTF_8)) {
+                assertEquals("тестовые данные", new String(zip.getInputStream(zip.getEntry("файл.txt")).readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+            }
+        } finally {
+            if (oldTools == null) System.clearProperty("archivecompress.tools");
+            else System.setProperty("archivecompress.tools", oldTools);
+        }
+    }
+
     private void addStreams(Path path) throws Exception {
         var view = Files.getFileAttributeView(path, java.nio.file.attribute.UserDefinedFileAttributeView.class);
         assumeTrue(Files.getFileStore(path).supportsFileAttributeView(java.nio.file.attribute.UserDefinedFileAttributeView.class));

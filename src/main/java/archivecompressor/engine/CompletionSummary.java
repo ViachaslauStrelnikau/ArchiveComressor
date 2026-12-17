@@ -73,6 +73,9 @@ public record CompletionSummary(Map<Kind, Counts> counts, List<String> issues) {
         }
         return switch (reason) {
             case "source_changed" -> "Исходный файл изменился во время обработки.";
+            case "network_timeout" -> "Не удалось прочитать или сохранить файл: истекло время ожидания сети.";
+            case "network_disconnected" -> "Не удалось прочитать или сохранить файл: сетевое подключение недоступно.";
+            case "file_busy" -> "Не удалось обработать файл: его использует другая программа.";
             case "checksum_mismatch" -> "Проверка содержимого файла не прошла.";
             case "output_conflict" -> "Файл с таким именем уже есть в папке назначения.";
             case "unsafe_directory", "unsafe_path" -> "Не удалось безопасно использовать путь к файлу.";

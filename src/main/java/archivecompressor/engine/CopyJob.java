@@ -21,6 +21,8 @@ public final class CopyJob {
     private final ProgressStager stager;
     private final Space space;
     private final Consumer<JobEvent> events;
+    private final Publisher publisher;
+    private final java.util.function.IntToLongFunction retryDelay;
 
     @FunctionalInterface
     interface Stager {
@@ -35,6 +37,11 @@ public final class CopyJob {
     @FunctionalInterface
     interface Space {
         long usableBytes(Path stage) throws IOException;
+    }
+
+    @FunctionalInterface
+    interface Publisher {
+        void publish(Path temporary, Path output, boolean overwrite) throws IOException;
     }
 
     public static final class Cancellation {
@@ -65,13 +72,37 @@ public final class CopyJob {
         this((input, file, temporary, progress) -> stager.stage(input, file, temporary), space, event -> {}, false);
     }
 
+    CopyJob(Stager stager, Space space, Consumer<JobEvent> events) {
+        this((input, file, temporary, progress) -> stager.stage(input, file, temporary), space, events, false);
+    }
+
+    CopyJob(Stager stager, Space space, Consumer<JobEvent> events, Publisher publisher) {
+        this((input, file, temporary, progress) -> stager.stage(input, file, temporary), space, events, false, publisher);
+    }
+
+    CopyJob(Stager stager, Space space, Consumer<JobEvent> events, Publisher publisher,
+            java.util.function.IntToLongFunction retryDelay) {
+        this((input, file, temporary, progress) -> stager.stage(input, file, temporary), space, events, false, publisher, retryDelay);
+    }
+
     private final boolean verifyOutput;
 
     private CopyJob(ProgressStager stager, Space space, Consumer<JobEvent> events, boolean verifyOutput) {
+        this(stager, space, events, verifyOutput, VerifiedCopy::publish);
+    }
+
+    private CopyJob(ProgressStager stager, Space space, Consumer<JobEvent> events, boolean verifyOutput, Publisher publisher) {
+        this(stager, space, events, verifyOutput, publisher, TransientIoRetry::delayMillis);
+    }
+
+    private CopyJob(ProgressStager stager, Space space, Consumer<JobEvent> events, boolean verifyOutput, Publisher publisher,
+                    java.util.function.IntToLongFunction retryDelay) {
         this.stager = stager;
         this.space = space;
         this.events = events;
         this.verifyOutput = verifyOutput;
+        this.publisher = publisher;
+        this.retryDelay = retryDelay;
     }
 
     public JobJournal.Snapshot start(Path input, Path output, CompressionSettings compression, Parallelism jobs, String version)
@@ -197,7 +228,7 @@ public final class CopyJob {
             resetStaging(journal, stage);
             var ready = JobJournal.read(workspace);
             events.accept(new JobEvent.Started(ready.jobId(), ready.queued()));
-            String pending = new ZipPass(new ZipJournal(connection), journal, roots, stage, events, stored.jobId(), overwrite)
+            String pending = new ZipPass(new ZipJournal(connection), journal, roots, stage, events, stored.jobId(), overwrite, publisher, retryDelay)
                     .run(stored.tools().get(NativeTools.Tool.SEVEN_ZIP.key), jobs, cancellation);
             if (pending == null) {
                 pending = drain(journal, roots, stage, jobs, cancellation, stored.jobId(),
@@ -271,6 +302,8 @@ public final class CopyJob {
         long checkedVideoOrdinal = 0;
         boolean shareVideo = false;
         var sourceRetries = new java.util.HashMap<Long, Integer>();
+        var transientRetries = new java.util.HashMap<Long, Integer>();
+        var retryAfter = new java.util.HashMap<Long, Long>();
         try (var pool = Executors.newFixedThreadPool(limit)) {
             var results = new ExecutorCompletionService<Staging>(pool);
             while (!cancellation.stopped()) {
@@ -286,14 +319,27 @@ public final class CopyJob {
                         break;
                     }
                     long available = Math.max(0, space.usableBytes(stage) - reserved);
-                    var eligible = journal.page("queued", 0, 1, available);
-                    if (eligible.isEmpty()) {
+                    JournalTasks.Task task = null;
+                    long after = 0;
+                    for (var batch = journal.page("queued", after, PAGE_SIZE, available); !batch.isEmpty();
+                         batch = journal.page("queued", after, PAGE_SIZE, available)) {
+                        for (var candidate : batch) {
+                            after = candidate.ordinal();
+                            Long deadline = retryAfter.get(after);
+                            if (deadline == null || System.nanoTime() - deadline >= 0) {
+                                task = candidate;
+                                break;
+                            }
+                        }
+                        if (task != null) break;
+                    }
+                    if (task == null) {
                         break;
                     }
-                    var task = eligible.getFirst();
                     try {
                         task = journal.refresh(roots.input(), task);
                     } catch (IOException ex) {
+                        if (scheduleRetry(task, ex, transientRetries, retryAfter, jobId)) continue;
                         journal.update(task, "failed", null, errorCode(ex));
                         events.accept(new JobEvent.Finished(jobId, task.ordinal(), task.file().relativePath(), "failed", errorCode(ex)));
                         continue;
@@ -362,6 +408,11 @@ public final class CopyJob {
                     if (journal.page("queued", 0, 1).isEmpty()) {
                         return null;
                     }
+                    if (!pausing && retryAfter.values().stream().anyMatch(deadline -> System.nanoTime() - deadline < 0)) {
+                        try { Thread.sleep(100); }
+                        catch (InterruptedException ex) { cancellation.stop(); Thread.currentThread().interrupt(); }
+                        continue;
+                    }
                     if (memoryBlocked && !pausing) {
                         if (!waitingForMemory) {
                             events.accept(new JobEvent.WaitingForMemory(jobId));
@@ -392,16 +443,29 @@ public final class CopyJob {
                             imageMemory.release(result.memoryCost());
                         }
                         reserved -= result.reservedBytes();
-                        if (result.optimized() && ArchivePlanner.hasAlternateStreams(
-                                VerifiedCopy.destination(roots.input(), result.task().file().relativePath(), false))) {
+                        if (result.optimized()) {
+                            try {
+                                if (ArchivePlanner.hasAlternateStreams(
+                                        VerifiedCopy.destination(roots.input(), result.task().file().relativePath(), false))) {
+                                    removePart(part(stage, result.task()));
+                                    journal.update(result.task(), "queued", null, null);
+                                    pendingImageOrdinal = 0;
+                                    continue;
+                                }
+                            } catch (IOException ex) {
+                                result = new Staging(result.task(), null, 0, result.reservedBytes(), result.memoryCost(),
+                                        false, null, ex);
+                            }
+                        }
+                        if (result.error() instanceof VerifiedCopy.CopyFailure failure
+                                && failure.code.equals("source_changed")
+                                && sourceRetries.merge(result.task().ordinal(), 1, Integer::sum) <= 2) {
                             removePart(part(stage, result.task()));
                             journal.update(result.task(), "queued", null, null);
                             pendingImageOrdinal = 0;
                             continue;
                         }
-                        if (result.error() instanceof VerifiedCopy.CopyFailure failure
-                                && failure.code.equals("source_changed")
-                                && sourceRetries.merge(result.task().ordinal(), 1, Integer::sum) <= 2) {
+                        if (result.error() != null && scheduleRetry(result.task(), result.error(), transientRetries, retryAfter, jobId)) {
                             removePart(part(stage, result.task()));
                             journal.update(result.task(), "queued", null, null);
                             pendingImageOrdinal = 0;
@@ -418,7 +482,7 @@ public final class CopyJob {
                                 pausing(journal, jobId);
                             }
                         } else {
-                            publish(journal, roots, stage, result, jobId, overwrite);
+                            publish(journal, roots, stage, result, jobId, overwrite, transientRetries, retryAfter);
                         }
                     }
                 } catch (InterruptedException ex) {
@@ -437,6 +501,21 @@ public final class CopyJob {
     private void pausing(JournalTasks journal, String jobId) throws SQLException {
         journal.state("pausing");
         events.accept(new JobEvent.Pausing(jobId));
+    }
+
+    private boolean scheduleRetry(JournalTasks.Task task, IOException error,
+                                  java.util.Map<Long, Integer> attempts, java.util.Map<Long, Long> deadlines,
+                                  String jobId) {
+        if (!TransientIoRetry.isTransient(error)) return false;
+        int failures = attempts.merge(task.ordinal(), 1, Integer::sum);
+        if (failures >= TransientIoRetry.MAX_ATTEMPTS) {
+            deadlines.remove(task.ordinal());
+            return false;
+        }
+        long delay = retryDelay.applyAsLong(failures);
+        deadlines.put(task.ordinal(), System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(delay));
+        events.accept(new JobEvent.Progress(jobId, task.ordinal(), task.file().relativePath(), "retry_wait", 0));
+        return true;
     }
 
 
@@ -529,6 +608,7 @@ public final class CopyJob {
                 } catch (InterruptedIOException ex) {
                     throw ex;
                 } catch (IOException ex) {
+                    if (TransientIoRetry.isTransient(ex)) throw ex;
                     note = ex instanceof VerifiedCopy.CopyFailure ? errorCode(ex) : "video_processing_failed";
                     removePart(temporary);
                 }
@@ -556,6 +636,7 @@ public final class CopyJob {
                             } catch (InterruptedIOException ex) {
                                 throw ex;
                             } catch (IOException ex) {
+                                if (TransientIoRetry.isTransient(ex)) throw ex;
                                 note = ex instanceof VerifiedCopy.CopyFailure ? errorCode(ex) : "jpeg_profile_failed";
                             }
                         }
@@ -571,6 +652,7 @@ public final class CopyJob {
                         } catch (InterruptedIOException ex) {
                             throw ex;
                         } catch (IOException ex) {
+                            if (TransientIoRetry.isTransient(ex)) throw ex;
                             note = ex instanceof VerifiedCopy.CopyFailure ? errorCode(ex) : "image_io_error";
                             removePart(temporary);
                         }
@@ -608,7 +690,8 @@ public final class CopyJob {
         };
     }
 
-    private void publish(JournalTasks journal, ArchivePaths roots, Path stage, Staging result, String jobId, boolean overwrite)
+    private void publish(JournalTasks journal, ArchivePaths roots, Path stage, Staging result, String jobId, boolean overwrite,
+                         java.util.Map<Long, Integer> transientRetries, java.util.Map<Long, Long> retryAfter)
             throws SQLException {
         var current = result.task();
         Path temporary = part(stage, current);
@@ -633,10 +716,32 @@ public final class CopyJob {
             journal.setStreamHash(current.ordinal(), stagedStreams);
             journal.update(current, publishing, result.hash(), result.note(), result.bytes());
             current = current.withState(publishing, result.hash());
-            VerifiedCopy.publish(temporary, target, replace);
+            publisher.publish(temporary, target, replace);
             journal.update(current, completed, result.hash(), null);
             events.accept(new JobEvent.Finished(jobId, current.ordinal(), current.file().relativePath(), completed, result.note()));
         } catch (IOException ex) {
+            if (TransientIoRetry.isTransient(ex)) {
+                boolean safeToRetry = current.state().equals("staging");
+                if (!safeToRetry) {
+                    try {
+                        Path target = VerifiedCopy.destination(roots.output(), current.publicationPath(result.optimized()), false);
+                        if (VerifiedCopy.matches(target, result.hash(), journal.streamHash(current.ordinal()))) {
+                            String completed = result.optimized() ? "optimized" : "copied";
+                            journal.update(current, completed, result.hash(), null);
+                            events.accept(new JobEvent.Finished(jobId, current.ordinal(), current.file().relativePath(), completed, result.note()));
+                            return;
+                        }
+                        safeToRetry = Files.notExists(target, NOFOLLOW_LINKS);
+                    } catch (IOException ignored) {
+                        // The publication state is uncertain; preserve the target for recovery.
+                    }
+                }
+                if (safeToRetry && scheduleRetry(current, ex, transientRetries, retryAfter, jobId)) {
+                    journal.update(current, "queued", null, null);
+                    try { removePart(temporary); } catch (IOException ignored) { }
+                    return;
+                }
+            }
             String code = errorCode(ex);
             journal.update(current, "failed", current.outputHash(), code);
             events.accept(new JobEvent.Finished(jobId, current.ordinal(), current.file().relativePath(), "failed", code));
@@ -662,6 +767,7 @@ public final class CopyJob {
     }
 
     private static String errorCode(IOException error) {
-        return error instanceof VerifiedCopy.CopyFailure copy ? copy.code : "io_error";
+        return error instanceof VerifiedCopy.CopyFailure copy ? copy.code
+                : TransientIoRetry.isTransient(error) ? TransientIoRetry.errorCode(error) : "io_error";
     }
 }

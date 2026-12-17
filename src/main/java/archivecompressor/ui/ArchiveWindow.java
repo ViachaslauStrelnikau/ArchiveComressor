@@ -640,6 +640,7 @@ final class ArchiveWindow extends JFrame {
         return switch (stage) {
             case "checking_source" -> "Чтение и проверка";
             case "copying" -> "Копирование";
+            case "retry_wait" -> "Ожидание повторной попытки";
             case "checking_result" -> "Проверка копии";
             case "rechecking_source" -> "Проверка исходника";
             case "checking_zip_sources" -> "Чтение документов";

@@ -246,7 +246,7 @@ final class VerifiedCopy {
         var view = Files.getFileAttributeView(path, java.nio.file.attribute.UserDefinedFileAttributeView.class, NOFOLLOW_LINKS);
         if (view == null || !Files.getFileStore(path.getParent()).supportsFileAttributeView(java.nio.file.attribute.UserDefinedFileAttributeView.class))
             return HexFormat.of().formatHex(digest.digest());
-        var names = new java.util.ArrayList<>(view.list());
+        var names = new java.util.ArrayList<>(ArchivePlanner.alternateStreamNames(view.list()));
         names.sort(String::compareTo);
         for (String name : names) {
             byte[] encoded = name.getBytes(java.nio.charset.StandardCharsets.UTF_8);

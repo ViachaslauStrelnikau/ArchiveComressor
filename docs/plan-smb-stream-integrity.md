@@ -1,6 +1,6 @@
 # SMB alternate-stream copy failure
 
-Status: investigation and proposed fix; implementation is not complete. This concerns the verified-copy and recovery contracts in design §5 and integrity and resilience criteria in §7.
+Status: stream-name fix and bounded transient retry implemented; packaged-app and GUI checks remain. This concerns the verified-copy and recovery contracts in design §5 and integrity and resilience criteria in §7.
 
 ## Findings
 
@@ -9,6 +9,8 @@ Status: investigation and proposed fix; implementation is not complete. This con
 - The stream fingerprint code attempts to open the empty name as an alternate stream and fails. A diagnostic read reproduced the failure for all six files. Copying one source to an isolated local NTFS directory with Java preserved its main data and its named stream.
 - A separate check against the saved report verified 18,354 optimized outputs, 243 copies and 1,251 ZIP entries by SHA-256, with no mismatches or read errors. This verifies the current outputs against the saved report, not the visual quality of lossy images or their original source hashes.
 - The current source hashes for all 1,494 copied or archived files match the source hashes recorded by the job. The six failed files are currently readable, but the job did not save their source hashes, so their contents cannot be compared with the time of the run.
+- After the fix, the shared copy engine successfully copied each of the six files from the SMB share into a separate temporary directory; each copy matched its source main hash and stream fingerprint, and each source main hash remained unchanged during the check. The temporary directory is removed after publication of this change.
+- Automated coverage checks the retry limit, permanent-error exclusion, progress for independent files, stopping, pausing and resuming, and temporary errors before and after file and ZIP publication. The actual GUI and packaged EXE have not yet been checked.
 
 ## Proposed implementation
 
@@ -18,4 +20,4 @@ Status: investigation and proposed fix; implementation is not complete. This con
 4. Add deterministic regression tests for an enumerator returning an empty name alongside named streams, including only the primary stream, multiple named streams, changed or missing streams, copy fallback, and interrupted publication with both matching and conflicting recovery results. Keep all test input synthetic and outside the read-only dataset.
 5. Run focused tests and `mvn verify`. On the affected SMB server, repeat a read-only source test with temporary outputs outside the source and compare main and named streams. Then test a small packaged-app run, verify the CSV and recovery, and rebuild the EXE. Check the original source hashes before and after the pilot.
 
-The saved output remains incomplete until the six failed files are processed successfully. Recovery of a completed job and whether to repair the existing output or run a new destination should be decided explicitly before changing the user's existing output tree.
+The saved output remains incomplete until the six failed files are processed successfully. Recovery of a completed job and whether to repair the existing output or run a new destination should be decided explicitly before changing the user's existing output tree. The duplicate-issue presentation remains a separate open item.
