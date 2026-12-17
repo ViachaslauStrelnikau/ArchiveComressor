@@ -25,6 +25,173 @@ class CopyJobTest {
     private Path output;
     private final CopyJob engine = new CopyJob();
 
+    private void addStreams(Path path) throws Exception {
+        var view = Files.getFileAttributeView(path, java.nio.file.attribute.UserDefinedFileAttributeView.class);
+        assumeTrue(Files.getFileStore(path).supportsFileAttributeView(java.nio.file.attribute.UserDefinedFileAttributeView.class));
+        view.write("Zone.Identifier", java.nio.ByteBuffer.wrap("[ZoneTransfer]\r\nZoneId=3\r\n".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        view.write("custom", java.nio.ByteBuffer.wrap(new byte[]{1, 2, 0, 3}));
+    }
+
+    @Test
+    void copiesDocumentAndAllStreamsWithoutCompression() throws Exception {
+        Path source = input.resolve("файл.txt");
+        addStreams(source);
+        String streams = VerifiedCopy.streamHash(source);
+
+        var outcome = engine.start(input, output, CompressionSettings.DEFAULT, Parallelism.AUTO, "test");
+
+        assertEquals(1, outcome.copied());
+        assertEquals(0, outcome.errors());
+        assertEquals(VerifiedCopy.hash(source), VerifiedCopy.hash(output.resolve("файл.txt")));
+        assertEquals(streams, VerifiedCopy.streamHash(output.resolve("файл.txt")));
+        assertFalse(Files.exists(output.resolve("файл.zip")));
+    }
+
+    @Test
+    void copiesDocumentWithStreamsEvenWhenZipToolIsAvailable() throws Exception {
+        Path tools = Path.of("C:/ProgramData/chocolatey/bin");
+        assumeTrue(Files.isRegularFile(tools.resolve("7z.exe")));
+        assumeTrue(!NativeTools.probe(tools, NativeTools.Tool.SEVEN_ZIP).equals(NativeTools.UNAVAILABLE));
+        Path source = input.resolve("файл.txt");
+        addStreams(source);
+        String oldTools = System.getProperty("archivecompress.tools");
+        try {
+            System.setProperty("archivecompress.tools", tools.toString());
+            var outcome = engine.start(input, output, CompressionSettings.DEFAULT, Parallelism.AUTO, "test");
+            assertEquals(1, outcome.copied());
+            assertEquals(0, outcome.archived());
+            assertEquals(VerifiedCopy.streamHash(source), VerifiedCopy.streamHash(output.resolve("файл.txt")));
+        } finally {
+            if (oldTools == null) System.clearProperty("archivecompress.tools");
+            else System.setProperty("archivecompress.tools", oldTools);
+        }
+    }
+
+    @Test
+    void copiesPhotoWithStreamsWithoutCompression() throws Exception {
+        Path photo = Files.writeString(input.resolve("фото.jpg"), "not a jpeg");
+        addStreams(photo);
+        var outcome = engine.start(input, output, CompressionSettings.DEFAULT, Parallelism.AUTO, "test");
+        assertEquals(0, outcome.errors());
+        assertEquals(VerifiedCopy.hash(photo), VerifiedCopy.hash(output.resolve("фото.jpg")));
+        assertEquals(VerifiedCopy.streamHash(photo), VerifiedCopy.streamHash(output.resolve("фото.jpg")));
+    }
+
+    @Test
+    void recoveryAcceptsPublishedCopyOnlyWhenStreamsMatch() throws Exception {
+        Path source = input.resolve("файл.txt");
+        addStreams(source);
+        var plan = new ArchivePlanner().analyze(input, output, Parallelism.AUTO);
+        var workspace = JobWorkspace.forDestination(plan.paths().output());
+        try (var ignored = workspace.lock()) {
+            JobJournal.initialize(workspace, plan, CompressionSettings.DEFAULT, Parallelism.AUTO, "test", java.util.Map.of(), DestinationMode.EMPTY);
+            try (var connection = JobJournal.openForExecution(workspace)) {
+                var journal = new JournalTasks(connection);
+                var entry = journal.page("queued", 0, 1).getFirst();
+                Path published = Files.copy(source, output.resolve("файл.txt"), java.nio.file.StandardCopyOption.COPY_ATTRIBUTES);
+                journal.setStreamHash(entry.ordinal(), VerifiedCopy.streamHash(published));
+                journal.update(entry, "publishing", VerifiedCopy.hash(published), null);
+                journal.state("running");
+            }
+        }
+        var outcome = engine.resume(output);
+        assertEquals(1, outcome.copied());
+        assertEquals(VerifiedCopy.streamHash(source), VerifiedCopy.streamHash(output.resolve("файл.txt")));
+    }
+
+    @Test
+    void recoveryReportsConflictWhenPublishedStreamWasChanged() throws Exception {
+        Path source = input.resolve("файл.txt");
+        addStreams(source);
+        var plan = new ArchivePlanner().analyze(input, output, Parallelism.AUTO);
+        var workspace = JobWorkspace.forDestination(plan.paths().output());
+        try (var ignored = workspace.lock()) {
+            JobJournal.initialize(workspace, plan, CompressionSettings.DEFAULT, Parallelism.AUTO, "test", java.util.Map.of(), DestinationMode.EMPTY);
+            try (var connection = JobJournal.openForExecution(workspace)) {
+                var journal = new JournalTasks(connection);
+                var entry = journal.page("queued", 0, 1).getFirst();
+                Path published = Files.copy(source, output.resolve("файл.txt"), java.nio.file.StandardCopyOption.COPY_ATTRIBUTES);
+                journal.setStreamHash(entry.ordinal(), VerifiedCopy.streamHash(published));
+                journal.update(entry, "publishing", VerifiedCopy.hash(published), null);
+                Files.getFileAttributeView(published, java.nio.file.attribute.UserDefinedFileAttributeView.class)
+                        .write("custom", java.nio.ByteBuffer.wrap(new byte[]{9}));
+                journal.state("running");
+            }
+        }
+        var outcome = engine.resume(output);
+        assertEquals(1, outcome.errors());
+        assertEquals("completed_with_exceptions", outcome.state());
+    }
+
+    @Test
+    void copiesCurrentPhotoWhenItChangedAfterPlanningAndCannotBeCompressed() throws Exception {
+        Path photo = input.resolve("фото.jpg");
+        Files.writeString(photo, "old photo");
+        var plan = new ArchivePlanner().analyze(input, output, Parallelism.AUTO);
+        Files.writeString(photo, "new invalid image content");
+
+        var outcome = engine.start(plan, CompressionSettings.DEFAULT, Parallelism.AUTO, "test", new CopyJob.Cancellation());
+
+        assertEquals(0, outcome.errors());
+        assertEquals(VerifiedCopy.hash(photo), VerifiedCopy.hash(output.resolve("фото.jpg")));
+    }
+
+    @Test
+    void retriesCopyWhenSourceChangesDuringProcessing() throws Exception {
+        var plan = new ArchivePlanner().analyze(input, output, Parallelism.AUTO);
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var retrying = new CopyJob((root, file, part) -> {
+            if (calls.getAndIncrement() == 0) Files.writeString(root.resolve(file.relativePath()), "changed contents");
+            return VerifiedCopy.stage(root, file, part);
+        }, path -> Long.MAX_VALUE / 4);
+        var settings = new CompressionSettings(CompressionSettings.DEFAULT.jpegQuality(),
+                CompressionSettings.VideoQuality.ORIGINAL, false, false, false);
+
+        var outcome = retrying.start(plan, settings, Parallelism.AUTO, "test", new CopyJob.Cancellation());
+
+        assertEquals(0, outcome.errors());
+        assertTrue(calls.get() >= 2);
+        assertEquals(VerifiedCopy.hash(input.resolve("файл.txt")), VerifiedCopy.hash(output.resolve("файл.txt")));
+    }
+
+    @Test
+    void compressesCurrentDocumentWhenItChangedAfterPlanning() throws Exception {
+        Path tools = Path.of("C:/ProgramData/chocolatey/bin");
+        assumeTrue(Files.isRegularFile(tools.resolve("7z.exe")));
+        assumeTrue(!NativeTools.probe(tools, NativeTools.Tool.SEVEN_ZIP).equals(NativeTools.UNAVAILABLE));
+        String oldTools = System.getProperty("archivecompress.tools");
+        try {
+            System.setProperty("archivecompress.tools", tools.toString());
+            var plan = new ArchivePlanner().analyze(input, output, Parallelism.AUTO);
+            String content = "current document ".repeat(100);
+            Files.writeString(input.resolve("файл.txt"), content);
+            var outcome = engine.start(plan, CompressionSettings.DEFAULT, Parallelism.AUTO, "test", new CopyJob.Cancellation());
+            assertEquals(1, outcome.archived());
+            try (var zip = new java.util.zip.ZipFile(output.resolve("файл.zip").toFile(), java.nio.charset.StandardCharsets.UTF_8)) {
+                assertEquals(content, new String(zip.getInputStream(zip.getEntry("файл.txt")).readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+            }
+        } finally {
+            if (oldTools == null) System.clearProperty("archivecompress.tools");
+            else System.setProperty("archivecompress.tools", oldTools);
+        }
+    }
+
+    @Test
+    void reportsFailureWhenSourceKeepsChangingDuringEveryCopyAttempt() throws Exception {
+        var plan = new ArchivePlanner().analyze(input, output, Parallelism.AUTO);
+        var retrying = new CopyJob((root, file, part) -> {
+            Files.writeString(root.resolve(file.relativePath()), "more", java.nio.file.StandardOpenOption.APPEND);
+            return VerifiedCopy.stage(root, file, part);
+        }, path -> Long.MAX_VALUE / 4);
+        var settings = new CompressionSettings(CompressionSettings.DEFAULT.jpegQuality(),
+                CompressionSettings.VideoQuality.ORIGINAL, false, false, false);
+
+        var outcome = retrying.start(plan, settings, Parallelism.AUTO, "test", new CopyJob.Cancellation());
+
+        assertEquals(1, outcome.errors());
+        assertFalse(Files.exists(output.resolve("файл.txt")));
+    }
+
     @Test
     void copiesEachCategoryWithItsOriginalNameWhenCompressionIsDisabled() throws Exception {
         var filenames = List.of("файл.txt", "Фото 1.jpg", "Фото 2.png", "Видео.mp4");
@@ -305,15 +472,15 @@ class CopyJobTest {
     }
 
     @Test
-    void doesNotPublishWhenSourceChangedSincePlan() throws Exception {
+    void processesCurrentSourceWhenItChangedSincePlan() throws Exception {
         preparePublication();
         Files.writeString(input.resolve("файл.txt"), "changed");
 
         var outcome = engine.resume(output);
 
-        assertEquals("completed_with_exceptions", outcome.state());
-        assertEquals(1, outcome.errors());
-        assertFalse(Files.exists(output.resolve("файл.txt")));
+        assertEquals("completed", outcome.state());
+        assertEquals(0, outcome.errors());
+        assertEquals("changed", Files.readString(output.resolve("файл.txt")));
     }
 
     private JobWorkspace preparePublication() throws Exception {

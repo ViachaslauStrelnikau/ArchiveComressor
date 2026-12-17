@@ -66,8 +66,6 @@ public final class ArchivePlanner {
                     issues.add(new Issue(relative, Reason.SPECIAL_FILE));
                 } else if (child.collides()) {
                     issues.add(new Issue(relative, Reason.NAME_COLLISION));
-                } else if (hasAlternateStreams(child.path())) {
-                    issues.add(new Issue(relative, Reason.ALTERNATE_STREAM));
                 } else {
                     try (var ignored = Files.newByteChannel(child.path(), READ, NOFOLLOW_LINKS)) {
                         files.add(new FileTask(relative, relative, attributes.size(), attributes.lastModifiedTime(),

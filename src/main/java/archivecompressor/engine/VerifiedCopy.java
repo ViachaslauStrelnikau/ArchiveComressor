@@ -79,6 +79,23 @@ final class VerifiedCopy {
     static String stage(Path input, ArchivePlan.FileTask file, Path temporary, BiConsumer<String, Long> progress) throws IOException {
         Path original = destination(input, file.relativePath(), false);
         BasicFileAttributes initial = validateSource(original, file);
+        if (ArchivePlanner.hasAlternateStreams(original)) {
+            String before = hash(original);
+            String streams = streamHash(original);
+            try {
+                Files.copy(original, temporary, java.nio.file.StandardCopyOption.COPY_ATTRIBUTES, NOFOLLOW_LINKS);
+                BasicFileAttributes after = validateSource(original, file);
+                if (!Objects.equals(initial.fileKey(), after.fileKey()) || !before.equals(hash(original))
+                        || !streams.equals(streamHash(original))) throw new CopyFailure("source_changed", original);
+                if (!before.equals(hash(temporary)) || !streams.equals(streamHash(temporary)))
+                    throw new CopyFailure("checksum_mismatch", temporary);
+                return before;
+            } catch (IOException | RuntimeException ex) {
+                Files.deleteIfExists(temporary);
+                throw ex;
+            }
+        }
+        String initialStreams = streamHash(original);
         String before = hash(original, stage(progress, "checking_source"));
         boolean created = false;
         try {
@@ -112,7 +129,8 @@ final class VerifiedCopy {
             validateSource(original, file);
             String after = hash(original, stage(progress, "rechecking_source"));
             BasicFileAttributes finalState = validateSource(original, file);
-            if (!Objects.equals(initial.fileKey(), finalState.fileKey()) || !before.equals(after)) {
+            if (!Objects.equals(initial.fileKey(), finalState.fileKey()) || !before.equals(after)
+                    || !initialStreams.equals(streamHash(original)) || !initialStreams.equals(streamHash(temporary))) {
                 throw new CopyFailure("source_changed", original);
             }
             if (candidate.bytes() != file.size() || !before.equals(candidate.sha256())) {
@@ -144,7 +162,7 @@ final class VerifiedCopy {
     private static BasicFileAttributes validateSource(Path original, ArchivePlan.FileTask expected) throws IOException {
         var state = Files.readAttributes(original, BasicFileAttributes.class, NOFOLLOW_LINKS);
         if (!state.isRegularFile() || state.isOther() || state.isSymbolicLink() || state.size() != expected.size()
-                || !state.lastModifiedTime().equals(expected.modified()) || ArchivePlanner.hasAlternateStreams(original)) {
+                || !state.lastModifiedTime().equals(expected.modified())) {
             throw new CopyFailure("source_changed", original);
         }
         return state;
@@ -152,9 +170,10 @@ final class VerifiedCopy {
 
     static String sourceHash(Path input, ArchivePlan.FileTask expected) throws IOException {
         Path original = destination(input, expected.relativePath(), false);
+        if (ArchivePlanner.hasAlternateStreams(original)) throw new CopyFailure("source_changed", original);
         var first = validateSource(original, expected);
         String hash = hash(original);
-        if (!Objects.equals(first.fileKey(), validateSource(original, expected).fileKey())) {
+        if (!Objects.equals(first.fileKey(), validateSource(original, expected).fileKey()) || ArchivePlanner.hasAlternateStreams(original)) {
             throw new CopyFailure("source_changed", original);
         }
         return hash;
@@ -206,12 +225,47 @@ final class VerifiedCopy {
     }
 
     static boolean matches(Path path, String expected) throws IOException {
+        return matches(path, expected, null);
+    }
+
+    static boolean matches(Path path, String expected, String expectedStreams) throws IOException {
         try {
             var attributes = Files.readAttributes(path, BasicFileAttributes.class, NOFOLLOW_LINKS);
             return attributes.isRegularFile() && !attributes.isOther() && !attributes.isSymbolicLink()
-                    && !ArchivePlanner.hasAlternateStreams(path) && hash(path).equals(expected);
+                    && (expectedStreams == null ? !ArchivePlanner.hasAlternateStreams(path)
+                        : streamHash(path).equals(expectedStreams)) && hash(path).equals(expected);
         } catch (NoSuchFileException ex) {
             return false;
+        }
+    }
+
+    static String streamHash(Path path) throws IOException {
+        final MessageDigest digest;
+        try { digest = MessageDigest.getInstance("SHA-256"); }
+        catch (NoSuchAlgorithmException ex) { throw new IllegalStateException(ex); }
+        var view = Files.getFileAttributeView(path, java.nio.file.attribute.UserDefinedFileAttributeView.class, NOFOLLOW_LINKS);
+        if (view == null || !Files.getFileStore(path.getParent()).supportsFileAttributeView(java.nio.file.attribute.UserDefinedFileAttributeView.class))
+            return HexFormat.of().formatHex(digest.digest());
+        var names = new java.util.ArrayList<>(view.list());
+        names.sort(String::compareTo);
+        for (String name : names) {
+            byte[] encoded = name.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            digest.update(ByteBuffer.allocate(4).putInt(encoded.length).array());
+            digest.update(encoded);
+            var contentDigest = MessageDigestHolder.sha256();
+            try (var stream = new java.io.FileInputStream(path.toString() + ":" + name)) {
+                byte[] buffer = new byte[128 * 1024];
+                for (int count; (count = stream.read(buffer)) != -1;) contentDigest.update(buffer, 0, count);
+            }
+            digest.update(contentDigest.digest());
+        }
+        return HexFormat.of().formatHex(digest.digest());
+    }
+
+    private static final class MessageDigestHolder {
+        static MessageDigest sha256() {
+            try { return MessageDigest.getInstance("SHA-256"); }
+            catch (NoSuchAlgorithmException ex) { throw new IllegalStateException(ex); }
         }
     }
 

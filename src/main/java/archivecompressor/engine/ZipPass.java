@@ -18,6 +18,7 @@ final class ZipPass {
     private final Consumer<JobEvent> events;
     private final String jobId;
     private final boolean overwrite;
+    private final java.util.Map<Long, Integer> sourceRetries = new java.util.HashMap<>();
 
     ZipPass(ZipJournal journal, JournalTasks tasks, ArchivePaths roots, Path stage, Consumer<JobEvent> events, String jobId,
             boolean overwrite) {
@@ -58,6 +59,13 @@ final class ZipPass {
                     while (!pausing && pending.isPresent() && active < limit
                             && !cancellation.stopped() && !tasks.pauseRequested()) {
                         var group = pending.orElseThrow();
+                        try {
+                            group = journal.refresh(group, tasks, roots.input());
+                        } catch (IOException ex) {
+                            fallback(group, reason(ex));
+                            pending = journal.first("queued", 0);
+                            continue;
+                        }
                         long free = Files.getFileStore(stage).getUsableSpace();
                         if (!available) {
                             fallback(group, "zip_tool_unavailable");
@@ -71,7 +79,8 @@ final class ZipPass {
                             var members = journal.members(group);
                             Files.deleteIfExists(partial(group));
                             progress(group, "checking_zip_sources");
-                            results.submit(() -> prepare(sevenZip, group, members));
+                            var currentGroup = group;
+                            results.submit(() -> prepare(sevenZip, currentGroup, members));
                             active++;
                             reserved += 2 * group.bytes();
                         }
@@ -89,6 +98,7 @@ final class ZipPass {
                         active--;
                         reserved -= 2 * result.group().bytes();
                         publish(result);
+                        if (pending.isEmpty()) pending = journal.first("queued", 0);
                     }
                 }
                 return "stopped";
@@ -128,12 +138,22 @@ final class ZipPass {
             }
             Path target = VerifiedCopy.destination(roots.output(), group.output(), false);
             var result = staged.prepared();
+            for (var member : journal.members(group)) {
+                Path source = VerifiedCopy.destination(roots.input(), member.source().relativePath(), false);
+                if (ArchivePlanner.hasAlternateStreams(source))
+                    throw new VerifiedCopy.CopyFailure("source_changed", source);
+            }
             journal.beforePublication(group, result.candidate(), result.sourceHashes());
             VerifiedCopy.publish(candidate, target, overwrite);
             journal.finish(group, "archived", "archived", null);
             events.accept(new JobEvent.Finished(jobId, -group.id(), group.output(), "archived", null));
         } catch (IOException ex) {
-            fallbackActive(group, reason(ex));
+            if (ex instanceof VerifiedCopy.CopyFailure failure && failure.code.equals("source_changed")
+                    && sourceRetries.merge(group.id(), 1, Integer::sum) <= 2) {
+                journal.state(group, "queued");
+            } else {
+                fallbackActive(group, reason(ex));
+            }
         } finally {
             Files.deleteIfExists(candidate);
         }

@@ -175,6 +175,9 @@ public final class JobJournal {
             } else if (schema != SCHEMA_VERSION) {
                 throw new SQLException("Неподдерживаемая версия журнала: " + schema);
             }
+            try (var statement = connection.createStatement()) {
+                statement.execute("CREATE TABLE IF NOT EXISTS stream_hash (ordinal INTEGER PRIMARY KEY, hash TEXT NOT NULL)");
+            }
             return connection;
         } catch (SQLException | RuntimeException ex) {
             try {

@@ -84,7 +84,7 @@ class ArchivePlannerTest {
     }
 
     @Test
-    void reportsAFileWithAlternateStreamsForManualReview() throws IOException {
+    void includesAFileWithAlternateStreams() throws IOException {
         assumeTrue(System.getProperty("os.name").startsWith("Windows"));
         Path source = Files.createDirectory(temporary.resolve("source"));
         Path file = Files.writeString(source.resolve("file.txt"), "primary");
@@ -94,8 +94,8 @@ class ArchivePlannerTest {
 
         ArchivePlan plan = planner.analyze(source, temporary.resolve("result"), Parallelism.AUTO);
 
-        assertTrue(plan.files().isEmpty());
-        assertEquals(List.of(new ArchivePlan.Issue(Path.of("file.txt"), ArchivePlan.Reason.ALTERNATE_STREAM)), plan.issues());
+        assertEquals(1, plan.files().size());
+        assertTrue(plan.issues().isEmpty());
     }
 
     @Test

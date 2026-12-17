@@ -109,6 +109,20 @@ final class ZipJournal {
         return result;
     }
 
+    Group refresh(Group group, JournalTasks tasks, Path input) throws SQLException, java.io.IOException {
+        long bytes = 0;
+        for (var member : members(group)) {
+            var task = new JournalTasks.Task(member.ordinal(), member.source(), "zip_pending", null, null);
+            bytes = Math.addExact(bytes, tasks.refresh(input, task).file().size());
+        }
+        try (var update = connection.prepareStatement("UPDATE zip_group SET source_bytes = ? WHERE id = ? AND state = 'queued'")) {
+            update.setLong(1, bytes);
+            update.setLong(2, group.id());
+            if (update.executeUpdate() != 1) throw new SQLException("Unexpected ZIP state: " + group.id());
+        }
+        return new Group(group.id(), group.output(), bytes, group.state(), group.hash());
+    }
+
     void beforePublication(Group group, CandidateFile candidate, Map<Long, String> sourceHashes) throws SQLException {
         transaction(() -> {
             try (var change = connection.prepareStatement("""

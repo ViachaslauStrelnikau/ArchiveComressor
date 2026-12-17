@@ -228,12 +228,12 @@ public final class CopyJob {
                 try {
                     boolean optimized = state.equals("optimized") || state.equals("publishing_image");
                     Path target = VerifiedCopy.destination(output, task.publicationPath(optimized), false);
-                    if (VerifiedCopy.matches(target, task.outputHash())) {
+                    if (VerifiedCopy.matches(target, task.outputHash(), journal.streamHash(task.ordinal()))) {
                         if (publishing) {
                             journal.update(task, state.equals("publishing_image") ? "optimized" : "copied", task.outputHash(), null);
                         }
-                    } else if (publishing && VerifiedCopy.canRetryPublication(target, part(stage, task), task.outputHash(),
-                            overwrite && !(optimized && task.movOutput() != null))) {
+                    } else if (publishing && (!Files.exists(target, NOFOLLOW_LINKS)
+                            || overwrite && VerifiedCopy.matches(part(stage, task), task.outputHash(), journal.streamHash(task.ordinal())))) {
                         journal.update(task, "queued", null, null);
                     } else {
                         journal.update(task, "failed", task.outputHash(), "output_conflict");
@@ -270,6 +270,7 @@ public final class CopyJob {
         var memory = os instanceof com.sun.management.OperatingSystemMXBean nativeOs ? nativeOs : null;
         long checkedVideoOrdinal = 0;
         boolean shareVideo = false;
+        var sourceRetries = new java.util.HashMap<Long, Integer>();
         try (var pool = Executors.newFixedThreadPool(limit)) {
             var results = new ExecutorCompletionService<Staging>(pool);
             while (!cancellation.stopped()) {
@@ -290,6 +291,16 @@ public final class CopyJob {
                         break;
                     }
                     var task = eligible.getFirst();
+                    try {
+                        task = journal.refresh(roots.input(), task);
+                    } catch (IOException ex) {
+                        journal.update(task, "failed", null, errorCode(ex));
+                        events.accept(new JobEvent.Finished(jobId, task.ordinal(), task.file().relativePath(), "failed", errorCode(ex)));
+                        continue;
+                    }
+                    if (task.file().size() > available) {
+                        continue;
+                    }
                     String videoCopyReason = videoCopyReason(task.file(), compression.videoQuality(), videoAvailable,
                             available / 3);
                     if (MovOutputs.isMov(task.file().relativePath()) && task.movOutput() == null
@@ -381,6 +392,21 @@ public final class CopyJob {
                             imageMemory.release(result.memoryCost());
                         }
                         reserved -= result.reservedBytes();
+                        if (result.optimized() && ArchivePlanner.hasAlternateStreams(
+                                VerifiedCopy.destination(roots.input(), result.task().file().relativePath(), false))) {
+                            removePart(part(stage, result.task()));
+                            journal.update(result.task(), "queued", null, null);
+                            pendingImageOrdinal = 0;
+                            continue;
+                        }
+                        if (result.error() instanceof VerifiedCopy.CopyFailure failure
+                                && failure.code.equals("source_changed")
+                                && sourceRetries.merge(result.task().ordinal(), 1, Integer::sum) <= 2) {
+                            removePart(part(stage, result.task()));
+                            journal.update(result.task(), "queued", null, null);
+                            pendingImageOrdinal = 0;
+                            continue;
+                        }
                         boolean insufficientSpace = result.error() != null
                                 && !(result.error() instanceof VerifiedCopy.CopyFailure)
                                 && space.usableBytes(stage) < result.task().file().size();
@@ -479,6 +505,13 @@ public final class CopyJob {
         try {
             VerifiedCopy.requireDirectory(stage);
             removePart(temporary);
+            Path original = VerifiedCopy.destination(roots.input(), task.file().relativePath(), false);
+            if (ArchivePlanner.hasAlternateStreams(original)) {
+                Path target = VerifiedCopy.destination(roots.output(), task.file().outputPath(), false);
+                VerifiedCopy.requirePublishTarget(target, overwrite);
+                return new Staging(task, stager.stage(roots.input(), task.file(), temporary, taskProgress(jobId, task)),
+                        task.file().size(), reservedBytes, memoryCost, false, "alternate_stream_copy", null);
+            }
             String note = videoCopyReason;
             if (encodeVideo) {
                 try {
@@ -588,6 +621,16 @@ public final class CopyJob {
             events.accept(new JobEvent.Progress(jobId, current.ordinal(), current.file().relativePath(), "verified", 100));
             String publishing = result.optimized() ? "publishing_image" : "publishing";
             String completed = result.optimized() ? "optimized" : "copied";
+            if (result.optimized() && ArchivePlanner.hasAlternateStreams(
+                    VerifiedCopy.destination(roots.input(), current.file().relativePath(), false))) {
+                throw new VerifiedCopy.CopyFailure("source_changed", current.file().relativePath());
+            }
+            String stagedStreams = VerifiedCopy.streamHash(temporary);
+            if (!stagedStreams.equals(VerifiedCopy.streamHash(
+                    VerifiedCopy.destination(roots.input(), current.file().relativePath(), false)))) {
+                throw new VerifiedCopy.CopyFailure("source_changed", current.file().relativePath());
+            }
+            journal.setStreamHash(current.ordinal(), stagedStreams);
             journal.update(current, publishing, result.hash(), result.note(), result.bytes());
             current = current.withState(publishing, result.hash());
             VerifiedCopy.publish(temporary, target, replace);

@@ -1,6 +1,9 @@
 package archivecompressor.engine;
 
 import java.nio.file.Path;
+import java.nio.file.Files;
+import java.io.IOException;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
 import java.sql.Connection;
 import java.sql.SQLException;
@@ -23,6 +26,43 @@ final class JournalTasks {
 
     JournalTasks(Connection connection) {
         this.connection = connection;
+    }
+
+    Task refresh(Path input, Task task) throws IOException, SQLException {
+        Path source = VerifiedCopy.destination(input, task.file().relativePath(), false);
+        var attributes = Files.readAttributes(source, BasicFileAttributes.class, java.nio.file.LinkOption.NOFOLLOW_LINKS);
+        if (!attributes.isRegularFile() || attributes.isOther() || attributes.isSymbolicLink()) {
+            throw new VerifiedCopy.CopyFailure("source_changed", source);
+        }
+        var previous = task.file();
+        if (previous.size() == attributes.size() && previous.modified().equals(attributes.lastModifiedTime())) {
+            return task;
+        }
+        try (var update = connection.prepareStatement("UPDATE task SET size = ?, modified = ? WHERE ordinal = ? AND state = ?")) {
+            update.setLong(1, attributes.size());
+            update.setString(2, attributes.lastModifiedTime().toInstant().toString());
+            update.setLong(3, task.ordinal());
+            update.setString(4, task.state());
+            if (update.executeUpdate() != 1) throw new SQLException("Unexpected task state: " + task.ordinal());
+        }
+        var file = new ArchivePlan.FileTask(previous.relativePath(), previous.outputPath(), attributes.size(),
+                attributes.lastModifiedTime(), previous.category());
+        return new Task(task.ordinal(), file, task.state(), task.outputHash(), task.movOutput());
+    }
+
+    void setStreamHash(long ordinal, String hash) throws SQLException {
+        try (var statement = connection.prepareStatement("INSERT INTO stream_hash VALUES (?, ?) ON CONFLICT(ordinal) DO UPDATE SET hash = excluded.hash")) {
+            statement.setLong(1, ordinal);
+            statement.setString(2, hash);
+            statement.executeUpdate();
+        }
+    }
+
+    String streamHash(long ordinal) throws SQLException {
+        try (var statement = connection.prepareStatement("SELECT hash FROM stream_hash WHERE ordinal = ?")) {
+            statement.setLong(1, ordinal);
+            try (var row = statement.executeQuery()) { return row.next() ? row.getString(1) : null; }
+        }
     }
 
     List<Path> directories() throws SQLException {
