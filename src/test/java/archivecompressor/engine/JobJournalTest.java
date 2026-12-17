@@ -19,6 +19,34 @@ class JobJournalTest {
     Path temporary;
 
     @Test
+    void completionSummaryCountsCategoriesAndReportsFailures() throws Exception {
+        Path output = temporary.resolve("Результат");
+        var plan = sample(output);
+        var workspace = JobWorkspace.forDestination(output);
+        start(plan, CompressionSettings.DEFAULT, Parallelism.AUTO, "test");
+        try (var connection = JobJournal.openForExecution(workspace);
+             var statement = connection.createStatement()) {
+            statement.execute("UPDATE task SET state = 'failed', error_code = 'read_error'");
+            statement.execute("INSERT INTO verification_issue VALUES ('directory', 1, 'empty', 'Папка отсутствует')");
+            JobReport.write(workspace, connection, "test");
+        }
+        var summary = CompletionSummary.read(JobJournal.read(workspace));
+        assertEquals(new CompletionSummary.Counts(0, 1), summary.counts().get(CompletionSummary.Kind.DOCUMENTS));
+        assertFalse(summary.counts().containsKey(CompletionSummary.Kind.PHOTOS));
+        assertFalse(summary.counts().containsKey(CompletionSummary.Kind.VIDEOS));
+        assertTrue(summary.issues().stream().anyMatch(issue -> issue.contains("Не удалось прочитать файл")));
+        assertTrue(summary.issues().stream().anyMatch(issue -> issue.contains("Папка отсутствует")));
+    }
+
+    @Test
+    void explainsAlternateStreamsWithoutTechnicalCodes() {
+        String message = CompletionSummary.issueMessage("ALTERNATE_STREAM");
+        assertTrue(message.contains("Файл пропущен"));
+        assertFalse(message.contains("ALTERNATE_STREAM"));
+        assertFalse(CompletionSummary.failureMessage("unrecognized_code").contains("unrecognized_code"));
+    }
+
+    @Test
     void persistsPlanSettingsAndPathsAcrossConnections() throws Exception {
         Path output = temporary.resolve("Компактный архив");
         var plan = sample(output);

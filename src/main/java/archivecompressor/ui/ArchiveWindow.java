@@ -3,6 +3,7 @@ package archivecompressor.ui;
 import archivecompressor.engine.ArchivePaths;
 import archivecompressor.engine.ArchivePlanner;
 import archivecompressor.engine.CompressionSettings;
+import archivecompressor.engine.CompletionSummary;
 import archivecompressor.engine.CompressionSettings.VideoQuality;
 import archivecompressor.engine.CopyJob;
 import archivecompressor.engine.DestinationMode;
@@ -26,6 +27,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalInt;
@@ -468,7 +470,58 @@ final class ArchiveWindow extends JFrame {
         refreshControls();
         if (closing) {
             disposeWindow();
+        } else if (result.state().startsWith("completed")) {
+            background(() -> CompletionSummary.read(result),
+                    summary -> showCompletionSummary(result, summary), this::operationFailed);
         }
+    }
+
+    private void showCompletionSummary(JobJournal.Snapshot result, CompletionSummary summary) {
+        var text = new StringBuilder();
+        text.append("Время последнего запуска: ").append(elapsed(stoppedAt - started))
+                .append("\nИсходный размер: ").append(size(result.sourceBytes()))
+                .append("\nРазмер результата: ").append(size(result.resultBytes()));
+        for (var entry : List.of(
+                Map.entry(CompletionSummary.Kind.PHOTOS, "Фото"),
+                Map.entry(CompletionSummary.Kind.DOCUMENTS, "Документы"),
+                Map.entry(CompletionSummary.Kind.VIDEOS, "Видео"))) {
+            var count = summary.counts().get(entry.getKey());
+            if (count != null) {
+                text.append("\n").append(entry.getValue()).append(" — обработано: ")
+                        .append(count.processed()).append(", пропущено: ").append(count.skipped());
+            }
+        }
+        var content = new JPanel(new BorderLayout(0, 10));
+        var overview = new JTextArea(text.toString());
+        overview.setEditable(false);
+        overview.setOpaque(false);
+        overview.setFont(UIManager.getFont("Label.font"));
+        content.add(overview, BorderLayout.NORTH);
+        if (result.errors() + result.issues() > 0) {
+            var problems = new JPanel(new BorderLayout(0, 5));
+            problems.add(new JLabel("Ошибок и исключений: " + (result.errors() + result.issues())), BorderLayout.NORTH);
+            var details = new JTextArea(String.join("\n\n", summary.issues()));
+            details.setEditable(false);
+            details.setLineWrap(true);
+            details.setWrapStyleWord(true);
+            details.setFont(UIManager.getFont("Label.font"));
+            details.setCaretPosition(0);
+            problems.add(new JScrollPane(details), BorderLayout.CENTER);
+            problems.add(new JLabel("Подробности находятся в отчёте."), BorderLayout.SOUTH);
+            content.add(problems, BorderLayout.CENTER);
+        }
+        var close = new JButton("OK");
+        var buttons = new JPanel(new FlowLayout(FlowLayout.CENTER));
+        buttons.add(close);
+        content.add(buttons, BorderLayout.SOUTH);
+        var dialog = new JDialog(this, "Результат сжатия", true);
+        close.addActionListener(event -> dialog.dispose());
+        dialog.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
+        dialog.setContentPane(content);
+        dialog.setSize(700, 460);
+        dialog.setResizable(false);
+        dialog.setLocationRelativeTo(this);
+        dialog.setVisible(true);
     }
 
     private void operationFailed(Exception error) {
