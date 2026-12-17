@@ -102,6 +102,21 @@ class JpegCalibrationTest {
     }
 
     @Test
+    void preservesAnUnspecifiedZeroExifOrientation() throws Exception {
+        byte[] base = jpeg(16, 8);
+        var tagged = new ByteArrayOutputStream();
+        tagged.write(base, 0, 2);
+        tagged.write(new byte[]{(byte) 0xff, (byte) 0xe1, 0, 34, 'E', 'x', 'i', 'f', 0, 0,
+                'I', 'I', 42, 0, 8, 0, 0, 0, 1, 0, 0x12, 1, 3, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0});
+        tagged.write(base, 2, base.length - 2);
+        Path source = Files.write(temporary.resolve("zero-orientation.jpg"), tagged.toByteArray());
+        Path encoded = Files.write(temporary.resolve("encoded-zero.jpg"), base);
+        Path candidate = temporary.resolve("zero-result.jpg");
+        JpegMarkers.restore(JpegMarkers.source(source), encoded, candidate);
+        assertEquals(ImageMetadata.jpeg(source), ImageMetadata.jpeg(candidate));
+    }
+
+    @Test
     void acceptsTheSamsungNv8PreviewOnlyInQualityMode() throws Exception {
         byte[] preview = jpeg(640, 480);
         Path source = withCameraTrailer("NV8 , VLUU NV8 ", preview, new byte[0]);
@@ -112,19 +127,34 @@ class JpegCalibrationTest {
     }
 
     @Test
-    void rejectsUnrecognizedCameraTrailers() throws Exception {
+    void acceptsTrailersInQualityModeAndRetainsStrictLosslessValidation() throws Exception {
         byte[] preview = jpeg(640, 480);
         Path unknownCamera = withCameraTrailer("Another camera", preview, new byte[0]);
-        assertEquals("jpeg_trailing_data", assertThrows(VerifiedCopy.CopyFailure.class,
-                () -> ImageMetadata.validateJpegForEncoding(unknownCamera)).code);
+        assertTrue(ImageMetadata.validateJpegForEncoding(unknownCamera));
 
         Path extraData = withCameraTrailer("NV8 , VLUU NV8 ", preview, new byte[]{1});
-        assertEquals("jpeg_trailing_data", assertThrows(VerifiedCopy.CopyFailure.class,
-                () -> ImageMetadata.validateJpegForEncoding(extraData)).code);
+        assertTrue(ImageMetadata.validateJpegForEncoding(extraData));
 
         Path wrongDimensions = withCameraTrailer("NV8 , VLUU NV8 ", jpeg(320, 240), new byte[0]);
-        assertEquals("jpeg_trailing_data", assertThrows(VerifiedCopy.CopyFailure.class,
-                () -> ImageMetadata.validateJpegForEncoding(wrongDimensions)).code);
+        assertTrue(ImageMetadata.validateJpegForEncoding(wrongDimensions));
+        assertThrows(VerifiedCopy.CopyFailure.class, () -> ImageMetadata.jpeg(unknownCamera));
+    }
+
+    @Test
+    void omitsMpfWhenRestoringQualityModeMetadata() throws Exception {
+        byte[] base = jpeg(16, 8);
+        var tagged = new ByteArrayOutputStream();
+        tagged.write(base, 0, 2);
+        tagged.write(new byte[]{(byte) 0xff, (byte) 0xe2, 0, 10, 'M', 'P', 'F', 0, 1, 2, 3, 4});
+        tagged.write(base, 2, base.length - 2);
+        Path source = Files.write(temporary.resolve("mpf.jpg"), tagged.toByteArray());
+        Path encoded = Files.write(temporary.resolve("encoded.jpg"), base);
+        Path output = temporary.resolve("output.jpg");
+        ImageMetadata.validateJpegForEncoding(source);
+        JpegMarkers.restore(JpegMarkers.source(source), encoded, output);
+        assertArrayEquals(base, Files.readAllBytes(output));
+        assertThrows(VerifiedCopy.CopyFailure.class, () -> ImageMetadata.jpeg(source));
+        ImageMetadata.jpeg(output);
     }
 
     private Path withCameraTrailer(String model, byte[] preview, byte[] extra) throws IOException {

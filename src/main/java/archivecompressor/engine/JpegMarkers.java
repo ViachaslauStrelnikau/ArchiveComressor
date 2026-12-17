@@ -49,8 +49,15 @@ final class JpegMarkers {
                     orientation = orientation(segment.payload());
                 }
             }
-            return new Header(header.stream().filter(Segment::metadata).toList(), orientation, color);
+            return new Header(header.stream().filter(Segment::metadata)
+                    .filter(segment -> !isMpf(segment)).toList(), orientation, color);
         }
+    }
+
+    private static boolean isMpf(Segment segment) {
+        byte[] data = segment.payload();
+        return segment.marker() == 0xe2 && data.length >= 4
+                && data[0] == 'M' && data[1] == 'P' && data[2] == 'F' && data[3] == 0;
     }
 
     static void restore(Header source, Path encoded, Path candidate) throws IOException {
@@ -180,14 +187,16 @@ final class JpegMarkers {
         var tiff = exifDirectory(exif);
         int entries = Short.toUnsignedInt(tiff.getShort());
         int orientation = 0;
+        boolean found = false;
         for (int i = 0; i < entries; i++) {
             int entry = tiff.position() + i * 12;
             if (tiff.getShort(entry) == 0x112) {
                 int value = Short.toUnsignedInt(tiff.getShort(entry + 8));
-                if (orientation != 0 || tiff.getShort(entry + 2) != 3 || tiff.getInt(entry + 4) != 1
-                        || value < 1 || value > 8) {
+                if (found || tiff.getShort(entry + 2) != 3 || tiff.getInt(entry + 4) != 1
+                        || value > 8) {
                     throw invalidExif();
                 }
+                found = true;
                 orientation = value;
             }
         }

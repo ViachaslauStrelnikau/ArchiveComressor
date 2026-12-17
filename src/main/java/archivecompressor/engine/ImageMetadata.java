@@ -137,12 +137,12 @@ final class ImageMetadata {
             if (input.readUnsignedShort() != 0xffd8) {
                 throw failure(path);
             }
-            JpegFrame frame = readJpegFrame(input, metadata, path);
+            JpegFrame frame = readJpegFrame(input, metadata, path, allowPreview);
             int next = input.read();
             if (next == -1) {
                 return false;
             }
-            if (allowPreview && JpegMarkers.isSamsungNv8(frame.exif()) && isNv8Preview(input, next, frame, path)) {
+            if (allowPreview) {
                 return true;
             }
             throw new VerifiedCopy.CopyFailure("jpeg_trailing_data", path);
@@ -160,7 +160,7 @@ final class ImageMetadata {
             return false;
         }
         try {
-            JpegFrame preview = readJpegFrame(input, new ArrayList<>(), path);
+            JpegFrame preview = readJpegFrame(input, new ArrayList<>(), path, false);
             return preview.width() == 640 && preview.height() == 480
                     && main.width() > preview.width() && main.height() > preview.height()
                     && main.width() * preview.height() == main.height() * preview.width()
@@ -170,7 +170,7 @@ final class ImageMetadata {
         }
     }
 
-    private static JpegFrame readJpegFrame(DataInputStream input, List<String> metadata, Path path) throws IOException {
+    private static JpegFrame readJpegFrame(DataInputStream input, List<String> metadata, Path path, boolean removeMpf) throws IOException {
         var digest = sha256();
         boolean scan = false;
         boolean sawScan = false;
@@ -207,6 +207,10 @@ final class ImageMetadata {
                     // Huffman, quantization and restart parameters belong to the image encoding.
                 }
                 default -> {
+                    if (removeMpf && marker == 0xe2 && data.length >= 4
+                            && data[0] == 'M' && data[1] == 'P' && data[2] == 'F' && data[3] == 0) {
+                        break;
+                    }
                     if (!supportedJpegMetadata(marker, data)) {
                         throw failure(path);
                     }
