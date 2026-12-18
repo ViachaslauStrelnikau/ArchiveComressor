@@ -233,7 +233,9 @@ public final class CopyJob {
             if (pending == null) {
                 pending = drain(journal, roots, stage, jobs, cancellation, stored.jobId(),
                         LosslessImage.configured(stored.tools()), NativeTools.jpegProfile(stored.tools()),
-                        stored.compression(), NativeTools.videoAvailable(stored.tools()), overwrite);
+                        stored.compression(), NativeTools.videoAvailable(stored.tools()),
+                        stored.compression().compressImages() && stored.compression().jpegQuality().isPresent()
+                                && NativeTools.jpeg2000Available(stored.tools()), overwrite);
             }
             if (pending == null && verifyOutput) {
                 pending = OutputVerification.check(connection, roots.output(), journal, cancellation);
@@ -285,7 +287,7 @@ public final class CopyJob {
 
     private String drain(JournalTasks journal, ArchivePaths roots, Path stage, Parallelism jobs, Cancellation cancellation,
                          String jobId, LosslessImage images, JpegCalibration jpegProfile, CompressionSettings compression,
-                         boolean videoAvailable, boolean overwrite)
+                         boolean videoAvailable, boolean jp2Available, boolean overwrite)
             throws IOException, SQLException {
         int limit = jobs.workers(4L * 1024 * 1024);
         var imageMemory = ImageMemoryBudget.system();
@@ -374,10 +376,41 @@ public final class CopyJob {
                     }
                     boolean useJpegProfile = compression.compressImages() && jpegProfile != null && compression.jpegQuality().isPresent()
                             && task.file().category() == ArchivePlan.Category.JPEG;
+                    boolean wantsJp2 = compression.compressImages() && compression.jpegQuality().isPresent()
+                            && Jpeg2000Outputs.isJp2(task.file().relativePath()) && task.movOutput() != null;
+                    boolean convertJp2 = false;
+                    String jp2Reason = null;
+                    long jp2Reservation = 0;
+                    Jpeg2000Info.Image jp2Info = null;
+                    if (wantsJp2) {
+                        if (!jp2Available || jpegProfile == null) {
+                            jp2Reason = "jp2_tool_unavailable";
+                        } else {
+                            try {
+                                jp2Info = Jpeg2000Info.inspect(VerifiedCopy.destination(roots.input(), task.file().relativePath(), false));
+                                jp2Reservation = Jpeg2000Info.reservationBytes(jp2Info, task.file().size());
+                                if (jp2Reservation <= available) convertJp2 = true;
+                                else jp2Reason = "jp2_insufficient_space";
+                            } catch (IOException ex) {
+                                if (scheduleRetry(task, ex, transientRetries, retryAfter, jobId)) continue;
+                                jp2Reason = errorCode(ex);
+                            } catch (ArithmeticException ex) {
+                                jp2Reason = "jp2_insufficient_space";
+                            }
+                        }
+                    }
                     boolean optimize = compression.compressImages() && (useJpegProfile || images.available(task.file().category()))
                             && task.file().size() <= available / 3;
                     ImageWork image = null;
-                    if (optimize) {
+                    if (convertJp2) {
+                        image = new ImageWork(ImageMemoryBudget.Cost.forImage(jp2Info.pixels(), true, true), null);
+                        if (!imageMemory.tryReserve(image.cost())) {
+                            if (active > 0) { memoryBlocked = true; break; }
+                            convertJp2 = false;
+                            image = null;
+                            jp2Reason = "jp2_insufficient_memory";
+                        }
+                    } else if (optimize) {
                         if (pendingImageOrdinal != task.ordinal()) {
                             pendingImage = imageWork(roots.input(), task.file(), useJpegProfile);
                             pendingImageOrdinal = task.ordinal();
@@ -391,12 +424,16 @@ public final class CopyJob {
                     journal.update(task, "staging", null, null);
                     var claimed = task.withState("staging", null);
                     var imageWork = image;
-                    long stagedBytes = encodeVideo || imageWork != null && imageWork.cost() != null
+                    long stagedBytes = convertJp2 ? jp2Reservation : encodeVideo || imageWork != null && imageWork.cost() != null
                             ? task.file().size() * 3 : task.file().size();
                     int taskVideoCpu = encodeVideo ? videoCpu / videoBatchLimit : 0;
                     String copyReason = videoCopyReason;
+                    String imageCopyReason = jp2Reason;
+                    boolean convertJpeg2000 = convertJp2;
+                    Jpeg2000Info.Image expectedJp2 = jp2Info;
                     results.submit(() -> prepare(roots, stage, claimed, images, imageWork, useJpegProfile ? jpegProfile : null,
-                            compression, stagedBytes, jobId, overwrite, encodeVideo, copyReason, taskVideoCpu));
+                            compression, stagedBytes, jobId, overwrite, encodeVideo, copyReason, taskVideoCpu,
+                            convertJpeg2000, imageCopyReason, expectedJp2));
                     active++;
                     reserved += stagedBytes;
                     waitingForMemory = false;
@@ -578,7 +615,8 @@ public final class CopyJob {
 
     private Staging prepare(ArchivePaths roots, Path stage, JournalTasks.Task task, LosslessImage images,
                             ImageWork image, JpegCalibration jpegProfile, CompressionSettings compression,
-                            long reservedBytes, String jobId, boolean overwrite, boolean encodeVideo, String videoCopyReason, int videoCpu) {
+                            long reservedBytes, String jobId, boolean overwrite, boolean encodeVideo, String videoCopyReason, int videoCpu,
+                            boolean convertJp2, String jp2Reason, Jpeg2000Info.Image expectedJp2) {
         Path temporary = part(stage, task);
         var memoryCost = image == null ? null : image.cost();
         try {
@@ -591,7 +629,28 @@ public final class CopyJob {
                 return new Staging(task, stager.stage(roots.input(), task.file(), temporary, taskProgress(jobId, task)),
                         task.file().size(), reservedBytes, memoryCost, false, "alternate_stream_copy", null);
             }
-            String note = videoCopyReason;
+            String note = jp2Reason == null ? videoCopyReason : jp2Reason;
+            if (convertJp2) {
+                try {
+                    Path target = VerifiedCopy.destination(roots.output(), task.publicationPath(true), false);
+                    VerifiedCopy.requirePublishTarget(target, false);
+                    events.accept(new JobEvent.Progress(jobId, task.ordinal(), task.file().relativePath(), "jp2_convert", 0));
+                    var result = Jpeg2000Conversion.prepare(NativeTools.configuredDirectory(), roots.input(), task.file(),
+                            temporary, compression.jpegQuality().orElseThrow(), compression.jpegProgressive(), expectedJp2);
+                    if (result.candidate() != null) {
+                        var candidate = result.candidate();
+                        return new Staging(task, candidate.sha256(), candidate.bytes(), reservedBytes, memoryCost, true,
+                                result.reason(), null);
+                    }
+                    note = result.reason();
+                } catch (InterruptedIOException ex) {
+                    throw ex;
+                } catch (IOException ex) {
+                    if (TransientIoRetry.isTransient(ex)) throw ex;
+                    note = ex instanceof VerifiedCopy.CopyFailure ? errorCode(ex) : "jp2_processing_failed";
+                    removePart(temporary);
+                }
+            }
             if (encodeVideo) {
                 try {
                     Path target = VerifiedCopy.destination(roots.output(), task.publicationPath(true), false);

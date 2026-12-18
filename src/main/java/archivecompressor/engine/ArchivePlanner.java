@@ -78,7 +78,7 @@ public final class ArchivePlanner {
             }
         }
         int workers = jobs.workers(4L * 1024 * 1024);
-        long peak = files.stream().map(FileTask::size).sorted(Comparator.reverseOrder())
+        long peak = files.stream().map(file -> temporaryEstimate(paths.input(), file)).sorted(Comparator.reverseOrder())
                 .limit(workers).reduce(0L, Math::addExact);
         return new ArchivePlan(paths, directories, files, issues, bytes, Files.getFileStore(volumePath).getUsableSpace(), peak);
     }
@@ -86,6 +86,17 @@ public final class ArchivePlanner {
     public static boolean hasAlternateStreams(Path path) throws IOException {
         return Files.getFileStore(path.getParent()).supportsFileAttributeView(UserDefinedFileAttributeView.class)
                 && !alternateStreamNames(Files.getFileAttributeView(path, UserDefinedFileAttributeView.class, NOFOLLOW_LINKS).list()).isEmpty();
+    }
+
+    private static long temporaryEstimate(Path input, FileTask file) {
+        if (!Jpeg2000Outputs.isJp2(file.relativePath())) return file.size();
+        try {
+            var image = Jpeg2000Info.inspect(VerifiedCopy.destination(input, file.relativePath(), false));
+            return Math.max(file.size(), Jpeg2000Info.reservationBytes(image, file.size()));
+        } catch (IOException | ArithmeticException ex) {
+            // Unsupported JPEG 2000 files use the ordinary copy path.
+            return file.size();
+        }
     }
 
     static List<String> alternateStreamNames(List<String> names) {

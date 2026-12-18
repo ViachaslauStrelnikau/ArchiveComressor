@@ -81,6 +81,9 @@ public final class JobJournal {
                 if (compression.videoQuality() != CompressionSettings.VideoQuality.ORIGINAL) {
                     MovOutputs.reserve(connection, plan, destinationMode == DestinationMode.REPLACE_FILES);
                 }
+                if (compression.compressImages() && compression.jpegQuality().isPresent()) {
+                    Jpeg2000Outputs.reserve(connection, plan, destinationMode == DestinationMode.REPLACE_FILES);
+                }
                 insertTools(connection, tools);
                 if (compression.compressDocuments() && !tools.isEmpty()) {
                     new ZipJournal(connection).plan(plan);

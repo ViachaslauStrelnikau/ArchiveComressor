@@ -166,7 +166,7 @@ final class JpegCalibration {
         return smallEnough(source, candidate) && validScore(score);
     }
 
-    private static boolean validScore(double score) {
+    static boolean validScore(double score) {
         return Double.isFinite(score) && score >= SCORE_FLOOR && score <= 100;
     }
 

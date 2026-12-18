@@ -650,6 +650,7 @@ final class ArchiveWindow extends JFrame {
             case "packing_zip" -> "Создание ZIP";
             case "checking_zip" -> "Проверка ZIP";
             case "jpeg_prepare" -> "Подготовка JPEG";
+            case "jp2_convert" -> "Преобразование JPEG 2000";
             case "video_probe" -> "Проверка дорожек и кадров";
             case "video_verify" -> "Проверка результата и VMAF";
             case "jpeg_verify_output" -> "Проверка JPEG перед записью";

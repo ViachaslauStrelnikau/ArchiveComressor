@@ -51,7 +51,7 @@ final class MovOutputs {
         }
     }
 
-    private static void reserveExisting(Path root, Path parent, TreeSet<String> reserved) throws IOException {
+    static void reserveExisting(Path root, Path parent, TreeSet<String> reserved) throws IOException {
         try {
             VerifiedCopy.ensureDirectory(root, parent, false);
         } catch (NoSuchFileException ex) {

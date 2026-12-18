@@ -78,6 +78,21 @@ final class NativeTools {
         return hasVersion(versions, Tool.FFMPEG) && hasVersion(versions, Tool.FFPROBE);
     }
 
+    static boolean jpeg2000Available(Map<String, String> versions) throws InterruptedIOException {
+        if (!videoAvailable(versions) || !Tool.CJPEGLI.marker.equals(versions.get(Tool.CJPEGLI.key))
+                || !Tool.SSIMULACRA2.marker.equals(versions.get(Tool.SSIMULACRA2.key))) return false;
+        Path directory = configuredDirectory();
+        try {
+            return versions.get(Tool.FFMPEG.key).equals(probe(directory, Tool.FFMPEG))
+                    && JpegCalibration.matches(directory.resolve(Tool.CJPEGLI.executable), true)
+                    && JpegCalibration.matches(directory.resolve(Tool.SSIMULACRA2.executable), false);
+        } catch (InterruptedIOException ex) {
+            throw ex;
+        } catch (IOException ex) {
+            return false;
+        }
+    }
+
     private static boolean hasVersion(Map<String, String> versions, Tool tool) {
         return versions.getOrDefault(tool.key, UNAVAILABLE).toLowerCase(Locale.ROOT).startsWith(tool.marker);
     }

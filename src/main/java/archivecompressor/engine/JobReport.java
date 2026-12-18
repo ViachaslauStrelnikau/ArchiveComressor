@@ -37,7 +37,7 @@ final class JobReport {
                                                           WHERE member.archive_ref = archive.id)
                                      THEN archive.source_bytes - archive.result_bytes END AS saved_bytes,
                                 CASE WHEN archive.id IS NOT NULL THEN (SELECT version FROM tool WHERE name = '7z')
-                                     WHEN task.state = 'optimized' AND task.error_code IN ('jpegli_verified', 'jpegli_encoded')
+                                     WHEN task.state = 'optimized' AND task.error_code IN ('jpegli_verified', 'jpegli_encoded', 'jp2_jpegli_encoded', 'jp2_jpegli_metadata_discarded')
                                          THEN (SELECT version FROM tool WHERE name = 'cjpegli')
                                      WHEN task.state = 'optimized' AND task.category = 'JPEG'
                                          THEN (SELECT version FROM tool WHERE name = 'jpegtran')
