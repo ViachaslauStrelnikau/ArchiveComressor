@@ -117,6 +117,72 @@ class JpegCalibrationTest {
     }
 
     @Test
+    void preservesCompatibleAdobeColorSignalAndClearsOldEncoderFlags() throws Exception {
+        byte[] base = jpeg(16, 8);
+        Path source = adobeJpeg(base, 0x40, 1);
+        Path encoded = Files.write(temporary.resolve("encoded-adobe.jpg"), base);
+        Path output = temporary.resolve("result-adobe.jpg");
+
+        JpegMarkers.restore(JpegMarkers.source(source), encoded, output);
+
+        var marker = JpegMarkers.source(output).segments().stream().filter(s -> s.marker() == 0xee).findFirst().orElseThrow();
+        assertArrayEquals(new byte[]{'A', 'd', 'o', 'b', 'e', 0, 100, 0, 0, 0, 0, 1}, marker.payload());
+        assertEquals(16, LosslessImage.decode(output, true).getWidth());
+    }
+
+    @Test
+    void rejectsUnrecognizedAdobeTransformAndFlags() throws Exception {
+        byte[] base = jpeg(16, 8);
+        Path encoded = Files.write(temporary.resolve("encoded-unsafe.jpg"), base);
+        Path output = temporary.resolve("unsafe-result.jpg");
+        var rgb = JpegMarkers.source(adobeJpeg(base, 0, 0));
+        assertThrows(IOException.class, () -> JpegMarkers.restore(rgb, encoded, output));
+        var unknownFlags = JpegMarkers.source(adobeJpeg(base, 0x80, 1));
+        assertThrows(IOException.class, () -> JpegMarkers.restore(unknownFlags, encoded, output));
+        assertFalse(Files.exists(output));
+    }
+
+    @Test
+    void rejectsAdobeWhenEncodedComponentIdentifiersAreNotYcbcr() throws Exception {
+        byte[] base = jpeg(16, 8);
+        var source = JpegMarkers.source(adobeJpeg(base, 0x40, 1));
+        byte[] changed = base.clone();
+        int offset = 2;
+        while (offset + 10 < changed.length) {
+            int marker = Byte.toUnsignedInt(changed[offset + 1]);
+            int length = Byte.toUnsignedInt(changed[offset + 2]) * 256 + Byte.toUnsignedInt(changed[offset + 3]);
+            if (marker == 0xc0 || marker == 0xc1 || marker == 0xc2) {
+                changed[offset + 10] = 'R';
+                break;
+            }
+            offset += 2 + length;
+        }
+        Path encoded = Files.write(temporary.resolve("non-ycbcr.jpg"), changed);
+        Path output = temporary.resolve("non-ycbcr-result.jpg");
+        assertThrows(IOException.class, () -> JpegMarkers.restore(source, encoded, output));
+        assertFalse(Files.exists(output));
+    }
+
+    @Test
+    void doesNotRemoveAnExistingCandidateOnAdobeRestoreFailure() throws Exception {
+        byte[] base = jpeg(16, 8);
+        var source = JpegMarkers.source(adobeJpeg(base, 0x40, 1));
+        Path encoded = Files.write(temporary.resolve("encoded-existing.jpg"), base);
+        Path output = Files.writeString(temporary.resolve("existing-result.jpg"), "keep this file");
+        assertThrows(IOException.class, () -> JpegMarkers.restore(source, encoded, output));
+        assertEquals("keep this file", Files.readString(output));
+    }
+
+    private Path adobeJpeg(byte[] base, int flags, int transform) throws IOException {
+        var bytes = new ByteArrayOutputStream();
+        bytes.write(base, 0, 2);
+        bytes.write(new byte[]{(byte) 0xff, (byte) 0xee, 0, 14, 'A', 'd', 'o', 'b', 'e', 0, 100,
+                (byte) flags, 0, 0, 0, (byte) transform});
+        bytes.write(base, 2, base.length - 2);
+        return Files.write(Files.createTempFile(temporary, "adobe-", ".jpg"), bytes.toByteArray());
+    }
+
+    @Test
     void acceptsTheSamsungNv8PreviewOnlyInQualityMode() throws Exception {
         byte[] preview = jpeg(640, 480);
         Path source = withCameraTrailer("NV8 , VLUU NV8 ", preview, new byte[0]);

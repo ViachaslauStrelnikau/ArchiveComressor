@@ -28,9 +28,11 @@ final class JpegCalibration {
     private static final Duration TIMEOUT = Duration.ofMinutes(10);
 
     private final Path encoder;
+    private final Path metric;
 
     private JpegCalibration(Path encoder, Path metric) {
         this.encoder = encoder;
+        this.metric = metric;
     }
 
     static JpegCalibration open(Path encoder, Path metric) throws IOException {
@@ -117,8 +119,11 @@ final class JpegCalibration {
             if (result.exitCode() != 0) {
                 throw new VerifiedCopy.CopyFailure("jpeg_encoder_failed", copy);
             }
-            JpegMarkers.restore(sourceHeader, encoded, candidate);
+            boolean adobeVerified = JpegMarkers.restore(sourceHeader, encoded, candidate);
             ImageMetadata.jpeg(candidate);
+            if (adobeVerified && !meetsAdobeQuality(copy, candidate, work, sourceHeader.orientation())) {
+                return OptionalLong.empty();
+            }
             long bytes = Files.size(candidate);
             Files.move(candidate, chosen, REPLACE_EXISTING);
             return OptionalLong.of(bytes);
@@ -128,12 +133,41 @@ final class JpegCalibration {
         }
     }
 
+    private boolean meetsAdobeQuality(Path source, Path candidate, Path work, int orientation) throws IOException {
+        if (!metric.isAbsolute() || !Files.isRegularFile(metric, NOFOLLOW_LINKS) || !matches(metric, false)) {
+            throw new VerifiedCopy.CopyFailure("jpeg_quality_metric_unavailable", source);
+        }
+        long pixels = LosslessImage.pixelCount(source, true);
+        if (Files.getFileStore(work).getUsableSpace() < Math.addExact(Math.multiplyExact(pixels, 6), 4096)) {
+            throw new VerifiedCopy.CopyFailure("jpeg_insufficient_temporary_space", source);
+        }
+        Path original = work.resolve("quality-original.ppm");
+        Path output = work.resolve("quality-output.ppm");
+        try {
+            normalize(LosslessImage.decode(source, true), orientation, original);
+            normalize(LosslessImage.decode(candidate, true), orientation, output);
+            var result = ToolProcess.run(metric, List.of(original.getFileName().toString(), output.getFileName().toString()), work, TIMEOUT);
+            if (result.exitCode() != 0 || result.stdout().truncated()) {
+                throw new VerifiedCopy.CopyFailure("jpeg_quality_metric_failed", source);
+            }
+            double score = parseScore(result.stdout().text());
+            return validScore(score);
+        } finally {
+            Files.deleteIfExists(original);
+            Files.deleteIfExists(output);
+        }
+    }
+
     static List<String> encodingArguments(int quality, boolean progressive) {
         return List.of("input.jpg", "encoded.jpg", "-q", Integer.toString(quality), "-p", progressive ? "2" : "0");
     }
 
     static boolean acceptable(long source, long candidate, double score) {
-        return smallEnough(source, candidate) && Double.isFinite(score) && score >= SCORE_FLOOR && score <= 100;
+        return smallEnough(source, candidate) && validScore(score);
+    }
+
+    private static boolean validScore(double score) {
+        return Double.isFinite(score) && score >= SCORE_FLOOR && score <= 100;
     }
 
     private static boolean smallEnough(long source, long candidate) {

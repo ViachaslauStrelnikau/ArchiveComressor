@@ -60,27 +60,99 @@ final class JpegMarkers {
                 && data[0] == 'M' && data[1] == 'P' && data[2] == 'F' && data[3] == 0;
     }
 
-    static void restore(Header source, Path encoded, Path candidate) throws IOException {
+    static boolean restore(Header source, Path encoded, Path candidate) throws IOException {
         try (var input = open(encoded)) {
             var header = readHeader(input);
             List<Segment> sourceAdobe = adobe(source.segments());
             List<Segment> candidateAdobe = adobe(header);
-            if (sourceAdobe.size() != candidateAdobe.size() || sourceAdobe.size() > 1
-                    || !sourceAdobe.isEmpty() && !Arrays.equals(sourceAdobe.getFirst().payload(), candidateAdobe.getFirst().payload())) {
+            boolean sameAdobe = sourceAdobe.size() == candidateAdobe.size() && sourceAdobe.size() <= 1
+                    && (sourceAdobe.isEmpty() || Arrays.equals(sourceAdobe.getFirst().payload(), candidateAdobe.getFirst().payload()));
+            boolean compatibleAdobe = !sameAdobe && compatibleYcbcrAdobe(source, header, sourceAdobe, candidateAdobe);
+            if (!sameAdobe && !compatibleAdobe) {
                 throw new IOException("Изменился цветовой маркер JPEG.");
             }
-            try (var output = new DataOutputStream(Files.newOutputStream(candidate, CREATE_NEW, WRITE, NOFOLLOW_LINKS))) {
-                output.writeShort(0xffd8);
-                for (var segment : source.segments()) {
-                    write(output, segment);
-                }
-                for (var segment : header) {
-                    if (!segment.metadata()) {
-                        write(output, segment);
-                    }
-                }
-                input.transferTo(output);
+            if (!compatibleAdobe) {
+                writeRestored(source.segments(), header, input, candidate);
+                return false;
             }
+            // The old encoder flags describe the old bitstream, not the new one.
+            var metadata = new ArrayList<Segment>();
+            for (var segment : source.segments()) {
+                if (segment.marker() == 0xee) {
+                    byte[] data = segment.payload().clone();
+                    data[7] = 0;
+                    data[8] = 0;
+                    metadata.add(new Segment(segment.marker(), data));
+                } else metadata.add(segment);
+            }
+            Path reference = Files.createTempFile(candidate.getParent(), "jpeg-color-reference-", ".jpg");
+            boolean candidateCreated = false;
+            try {
+                Files.delete(reference);
+                try (var referenceInput = open(encoded)) {
+                    var referenceHeader = readHeader(referenceInput);
+                    writeRestored(metadata.stream().filter(s -> s.marker() != 0xee).toList(), referenceHeader, referenceInput, reference);
+                }
+                writeRestored(metadata, header, input, candidate);
+                candidateCreated = true;
+                verifyColorEquivalent(reference, candidate);
+            } catch (IOException | RuntimeException ex) {
+                if (candidateCreated) Files.deleteIfExists(candidate);
+                throw ex;
+            } finally {
+                Files.deleteIfExists(reference);
+            }
+            return true;
+        }
+    }
+
+    private static boolean compatibleYcbcrAdobe(Header source, List<Segment> candidate, List<Segment> sourceAdobe,
+                                                  List<Segment> candidateAdobe) {
+        if (!source.color() || sourceAdobe.size() != 1 || !candidateAdobe.isEmpty()) return false;
+        byte[] adobe = sourceAdobe.getFirst().payload();
+        if (adobe.length != 12 || !Arrays.equals(Arrays.copyOf(adobe, 5), new byte[]{'A', 'd', 'o', 'b', 'e'})
+                || adobe[5] != 0 || adobe[6] != 100 || adobe[8] != 0 || adobe[9] != 0 || adobe[10] != 0
+                || adobe[11] != 1 || adobe[7] != 0 && adobe[7] != 0x40) return false;
+        boolean jfif = source.segments().stream().anyMatch(s -> s.marker() == 0xe0 && s.payload().length >= 5
+                && Arrays.equals(Arrays.copyOf(s.payload(), 5), new byte[]{'J', 'F', 'I', 'F', 0}));
+        long frames = candidate.stream().filter(s -> s.marker() == 0xc0 || s.marker() == 0xc1 || s.marker() == 0xc2).count();
+        return jfif && frames == 1 && candidate.stream().anyMatch(s -> {
+            byte[] data = s.payload();
+            return (s.marker() == 0xc0 || s.marker() == 0xc1 || s.marker() == 0xc2)
+                    && data.length >= 15 && data[0] == 8 && data[5] == 3
+                    && data[6] == 1 && data[9] == 2 && data[12] == 3;
+        });
+    }
+
+    private static void writeRestored(List<Segment> metadata, List<Segment> encodedHeader,
+                                      DataInputStream input, Path outputPath) throws IOException {
+        boolean created = false;
+        try (var output = new DataOutputStream(Files.newOutputStream(outputPath, CREATE_NEW, WRITE, NOFOLLOW_LINKS))) {
+            created = true;
+            output.writeShort(0xffd8);
+            for (var segment : metadata) write(output, segment);
+            for (var segment : encodedHeader) if (!segment.metadata()) write(output, segment);
+            input.transferTo(output);
+        } catch (IOException | RuntimeException ex) {
+            if (created) {
+                try { Files.deleteIfExists(outputPath); }
+                catch (IOException cleanup) { ex.addSuppressed(cleanup); }
+            }
+            throw ex;
+        }
+    }
+
+    private static void verifyColorEquivalent(Path reference, Path candidate) throws IOException {
+        var first = LosslessImage.decode(reference, true);
+        var second = LosslessImage.decode(candidate, true);
+        int width = first.getWidth(), height = first.getHeight();
+        if (width != second.getWidth() || height != second.getHeight()) throw new IOException("Изменился размер JPEG.");
+        int[] a = new int[width], b = new int[width];
+        for (int y = 0; y < height; y++) {
+            if (Thread.currentThread().isInterrupted()) throw new java.io.InterruptedIOException("JPEG color check interrupted");
+            first.getRGB(0, y, width, 1, a, 0, width);
+            second.getRGB(0, y, width, 1, b, 0, width);
+            if (!Arrays.equals(a, b)) throw new IOException("Изменились цвета JPEG.");
         }
     }
 
