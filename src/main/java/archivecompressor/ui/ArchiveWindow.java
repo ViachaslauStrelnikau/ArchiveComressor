@@ -488,7 +488,10 @@ final class ArchiveWindow extends JFrame {
             var count = summary.counts().get(entry.getKey());
             if (count != null) {
                 text.append("\n").append(entry.getValue()).append(" — обработано: ")
-                        .append(count.processed()).append(", пропущено: ").append(count.skipped());
+                        .append(count.processed()).append(", скопировано без сжатия: ").append(count.copied());
+                if (count.failed() > 0) {
+                    text.append(", не удалось обработать: ").append(count.failed());
+                }
             }
         }
         var content = new JPanel(new BorderLayout(0, 10));

@@ -10,7 +10,7 @@ import java.util.Map;
 
 public record CompletionSummary(Map<Kind, Counts> counts, List<String> issues) {
     public enum Kind { PHOTOS, DOCUMENTS, VIDEOS }
-    public record Counts(int processed, int skipped) {}
+    public record Counts(int processed, int copied, int failed) {}
 
     public static CompletionSummary read(JobJournal.Snapshot snapshot) throws IOException, SQLException {
         Path report = snapshot.report().orElseThrow(() -> new IOException("Отчёт задания отсутствует."));
@@ -25,9 +25,10 @@ public record CompletionSummary(Map<Kind, Counts> counts, List<String> issues) {
                 String state = tasks.getString("state");
                 boolean processed = state.equals("optimized") || state.equals("archived");
                 if (kind != null) {
-                    Counts old = counts.getOrDefault(kind, new Counts(0, 0));
+                    Counts old = counts.getOrDefault(kind, new Counts(0, 0, 0));
                     counts.put(kind, new Counts(old.processed() + (processed ? 1 : 0),
-                            old.skipped() + (processed ? 0 : 1)));
+                            old.copied() + (state.equals("copied") ? 1 : 0),
+                            old.failed() + (!processed && !state.equals("copied") ? 1 : 0)));
                 }
                 if (state.equals("failed")) {
                     issues.add(tasks.getString("input_path") + " — " + failureMessage(tasks.getString("error_code")));

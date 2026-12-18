@@ -31,11 +31,30 @@ class JobJournalTest {
             JobReport.write(workspace, connection, "test");
         }
         var summary = CompletionSummary.read(JobJournal.read(workspace));
-        assertEquals(new CompletionSummary.Counts(0, 1), summary.counts().get(CompletionSummary.Kind.DOCUMENTS));
+        assertEquals(new CompletionSummary.Counts(0, 0, 1), summary.counts().get(CompletionSummary.Kind.DOCUMENTS));
         assertFalse(summary.counts().containsKey(CompletionSummary.Kind.PHOTOS));
         assertFalse(summary.counts().containsKey(CompletionSummary.Kind.VIDEOS));
         assertTrue(summary.issues().stream().anyMatch(issue -> issue.contains("Не удалось прочитать файл")));
         assertTrue(summary.issues().stream().anyMatch(issue -> issue.contains("Папка отсутствует")));
+    }
+
+    @Test
+    void completionSummarySeparatesCopiedAndCompressedFiles() throws Exception {
+        Path output = temporary.resolve("Результат");
+        var workspace = JobWorkspace.forDestination(output);
+        start(sample(output), CompressionSettings.DEFAULT, Parallelism.AUTO, "test");
+        try (var connection = JobJournal.openForExecution(workspace);
+             var statement = connection.createStatement()) {
+            statement.execute("UPDATE task SET state = 'copied'");
+            JobReport.write(workspace, connection, "test");
+            var copied = CompletionSummary.read(JobJournal.read(workspace));
+            assertEquals(new CompletionSummary.Counts(0, 1, 0), copied.counts().get(CompletionSummary.Kind.DOCUMENTS));
+
+            statement.execute("UPDATE task SET state = 'archived'");
+            JobReport.write(workspace, connection, "test");
+            var compressed = CompletionSummary.read(JobJournal.read(workspace));
+            assertEquals(new CompletionSummary.Counts(1, 0, 0), compressed.counts().get(CompletionSummary.Kind.DOCUMENTS));
+        }
     }
 
     @Test
