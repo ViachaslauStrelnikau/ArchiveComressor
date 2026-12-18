@@ -64,6 +64,7 @@ final class ArchiveWindow extends JFrame {
     private final JCheckBox progressive = new JCheckBox("Прогрессивный", true);
     private final JCheckBox compressDocuments = new JCheckBox("Сжимать документы в ZIP", true);
     private final JCheckBox verifyOutput = new JCheckBox("Проверить результирующий архив", true);
+    private final JCheckBox includeHidden = new JCheckBox("Обрабатывать скрытые файлы", false);
     private final JCheckBox compressImages = new JCheckBox("Сжимать", true);
     private final JCheckBox video = new JCheckBox("Сжимать", true);
     private final JTextField jobs = new JTextField(AUTO, 5);
@@ -197,7 +198,11 @@ final class ArchiveWindow extends JFrame {
         results.add(split, BorderLayout.CENTER);
         var footer = new JPanel(new BorderLayout(8, 0));
         footer.setOpaque(false);
-        footer.add(verifyOutput, BorderLayout.LINE_START);
+        var options = new JPanel(new FlowLayout(FlowLayout.LEADING, 8, 0));
+        options.setOpaque(false);
+        options.add(verifyOutput);
+        options.add(includeHidden);
+        footer.add(options, BorderLayout.LINE_START);
         footer.add(report, BorderLayout.LINE_END);
         results.add(footer, BorderLayout.SOUTH);
         root.add(results, BorderLayout.CENTER);
@@ -245,6 +250,7 @@ final class ArchiveWindow extends JFrame {
         video.addActionListener(event -> changed(false));
         compressImages.addActionListener(event -> changed(false));
         compressDocuments.addActionListener(event -> changed(false));
+        includeHidden.addActionListener(event -> changed(false));
         quality.addChangeListener(event -> changed(false));
         progressive.addActionListener(event -> changed(false));
         inputBrowse.addActionListener(event -> choose(input));
@@ -330,6 +336,7 @@ final class ArchiveWindow extends JFrame {
             var chosen = settings();
             Path source = chosen.inputPath();
             Path destination = chosen.outputPath();
+            boolean includeHiddenFiles = includeHidden.isSelected();
             remember(chosen);
             plan = null;
             generation++;
@@ -342,7 +349,7 @@ final class ArchiveWindow extends JFrame {
             background(() -> {
                 var paths = ArchivePaths.resolve(source, destination);
                 JobControl.checkNewDestination(paths.output());
-                return new ArchivePlanner().analyze(source, destination, chosen.jobs(), scanner::set);
+                return new ArchivePlanner().analyze(source, destination, chosen.jobs(), includeHiddenFiles, scanner::set);
             }, result -> {
                 phase = Phase.IDLE;
                 scanner.set(null);
@@ -500,14 +507,26 @@ final class ArchiveWindow extends JFrame {
         overview.setOpaque(false);
         overview.setFont(UIManager.getFont("Label.font"));
         content.add(overview, BorderLayout.NORTH);
-        if (result.errors() + result.issues() > 0) {
+        if (result.errors() + result.issues() > 0 || !summary.largeFiles().isEmpty()) {
             var problems = new JPanel(new BorderLayout(0, 5));
-            problems.add(new JLabel("Ошибок и исключений: " + (result.errors() + result.issues())), BorderLayout.NORTH);
-            var details = new JTextArea(String.join("\n\n", summary.issues()));
+            problems.add(new JLabel("Ошибки, исключения и предупреждения"), BorderLayout.NORTH);
+            var details = new JTextPane();
             details.setEditable(false);
-            details.setLineWrap(true);
-            details.setWrapStyleWord(true);
             details.setFont(UIManager.getFont("Label.font"));
+            var document = details.getStyledDocument();
+            var regular = new javax.swing.text.SimpleAttributeSet();
+            var bold = new javax.swing.text.SimpleAttributeSet();
+            javax.swing.text.StyleConstants.setBold(bold, true);
+            try {
+                for (String issue : summary.issues()) {
+                    document.insertString(document.getLength(), issue + "\n\n", regular);
+                }
+                for (String warning : summary.largeFiles()) {
+                    document.insertString(document.getLength(), warning + "\n\n", bold);
+                }
+            } catch (javax.swing.text.BadLocationException ex) {
+                throw new IllegalStateException(ex);
+            }
             details.setCaretPosition(0);
             problems.add(new JScrollPane(details), BorderLayout.CENTER);
             problems.add(new JLabel("Подробности находятся в отчёте."), BorderLayout.SOUTH);
@@ -767,6 +786,7 @@ final class ArchiveWindow extends JFrame {
         resume.setEnabled(editable && unfinished);
         report.setEnabled(saved != null && saved.snapshot().report().isPresent());
         verifyOutput.setEnabled(editable);
+        includeHidden.setEnabled(editable && !unfinished);
     }
 
     private void openReport() {

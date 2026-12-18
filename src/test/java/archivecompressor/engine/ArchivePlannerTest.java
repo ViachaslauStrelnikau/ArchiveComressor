@@ -26,6 +26,26 @@ class ArchivePlannerTest {
     private final ArchivePlanner planner = new ArchivePlanner();
 
     @Test
+    void excludesHiddenFilesAndEntireHiddenDirectoriesWhenRequested() throws Exception {
+        assumeTrue(System.getProperty("os.name").startsWith("Windows"));
+        Path source = Files.createDirectory(temporary.resolve("Входная папка"));
+        Path hiddenFile = Files.writeString(source.resolve("скрытый.txt"), "hidden");
+        Path hiddenDirectory = Files.createDirectory(source.resolve("скрытая папка"));
+        Files.writeString(hiddenDirectory.resolve("видимый внутри.txt"), "nested");
+        Files.writeString(source.resolve("видимый.txt"), "visible");
+        Files.setAttribute(hiddenFile, "dos:hidden", true);
+        Files.setAttribute(hiddenDirectory, "dos:hidden", true);
+
+        var excluded = planner.analyze(source, temporary.resolve("Результат 1"), Parallelism.AUTO, false, ignored -> {});
+        assertEquals(List.of(Path.of("видимый.txt")), excluded.files().stream().map(ArchivePlan.FileTask::relativePath).toList());
+        assertTrue(excluded.directories().isEmpty());
+        assertTrue(excluded.issues().isEmpty());
+        var included = planner.analyze(source, temporary.resolve("Результат 2"), Parallelism.AUTO, true, ignored -> {});
+        assertEquals(3, included.files().size());
+        assertTrue(included.directories().contains(Path.of("скрытая папка")));
+    }
+
+    @Test
     void plansUnicodeFilesEmptyDirectoriesAndPeakSpaceWithoutCreatingDestination() throws IOException {
         Path source = Files.createDirectory(temporary.resolve("Исходный архив"));
         Path output = temporary.resolve("ещё нет").resolve("Результат");

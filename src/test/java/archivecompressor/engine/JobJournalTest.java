@@ -66,6 +66,12 @@ class JobJournalTest {
     }
 
     @Test
+    void largeFileWarningStartsAbove700MillionBytes() {
+        assertFalse(OutputVerification.isLarge(700_000_000L));
+        assertTrue(OutputVerification.isLarge(700_000_001L));
+    }
+
+    @Test
     void persistsPlanSettingsAndPathsAcrossConnections() throws Exception {
         Path output = temporary.resolve("Компактный архив");
         var plan = sample(output);

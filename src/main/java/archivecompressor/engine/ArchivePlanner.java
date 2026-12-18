@@ -29,6 +29,11 @@ public final class ArchivePlanner {
     }
 
     public ArchivePlan analyze(Path input, Path output, Parallelism jobs, Consumer<Scan> progress) throws IOException {
+        return analyze(input, output, jobs, true, progress);
+    }
+
+    public ArchivePlan analyze(Path input, Path output, Parallelism jobs, boolean includeHidden,
+                               Consumer<Scan> progress) throws IOException {
         ArchivePaths paths = ArchivePaths.resolve(input, output);
         Path volumePath = paths.output();
         while (volumePath != null && !Files.exists(volumePath, NOFOLLOW_LINKS)) {
@@ -55,6 +60,8 @@ public final class ArchivePlanner {
                 var attributes = Files.readAttributes(child.path(), BasicFileAttributes.class, NOFOLLOW_LINKS);
                 if (attributes.isSymbolicLink() || attributes.isOther()) {
                     issues.add(new Issue(relative, Reason.REPARSE_POINT));
+                } else if (!includeHidden && Files.isHidden(child.path())) {
+                    continue;
                 } else if (attributes.isDirectory()) {
                     addChildren(child.path(), child.collides(), pending);
                     if (child.collides()) {

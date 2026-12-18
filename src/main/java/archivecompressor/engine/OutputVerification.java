@@ -12,6 +12,7 @@ import java.sql.Statement;
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 
 final class OutputVerification {
+    static final long LARGE_FILE_BYTES = 700_000_000L;
     private OutputVerification() {}
 
     static void createSchema(Statement statement) throws SQLException {
@@ -70,6 +71,12 @@ final class OutputVerification {
                     insert.setString(3, path);
                     insert.setString(4, detail);
                     insert.executeUpdate();
+                } else if (kind.equals("file") && expected != null && isLarge(expected)) {
+                    insert.setString(1, "large");
+                    insert.setLong(2, rows.getLong("ordinal"));
+                    insert.setString(3, path);
+                    insert.setString(4, "Размер файла превышает 700 МБ.");
+                    insert.executeUpdate();
                 }
             }
         }
@@ -77,6 +84,10 @@ final class OutputVerification {
             return "stopped";
         }
         return journal.pauseRequested() ? "paused" : null;
+    }
+
+    static boolean isLarge(long bytes) {
+        return bytes > LARGE_FILE_BYTES;
     }
 
     private static String checkDirectory(Path root, Path path) {

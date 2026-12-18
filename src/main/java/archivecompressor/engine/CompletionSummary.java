@@ -8,7 +8,7 @@ import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 
-public record CompletionSummary(Map<Kind, Counts> counts, List<String> issues) {
+public record CompletionSummary(Map<Kind, Counts> counts, List<String> issues, List<String> largeFiles) {
     public enum Kind { PHOTOS, DOCUMENTS, VIDEOS }
     public record Counts(int processed, int copied, int failed) {}
 
@@ -17,6 +17,7 @@ public record CompletionSummary(Map<Kind, Counts> counts, List<String> issues) {
         Path journal = report.resolveSibling("journal.sqlite");
         var counts = new EnumMap<Kind, Counts>(Kind.class);
         var issues = new ArrayList<String>();
+        var largeFiles = new ArrayList<String>();
         try (var connection = JobJournal.connect(journal, true);
              var statement = connection.createStatement();
              var tasks = statement.executeQuery("SELECT input_path, category, state, error_code FROM task")) {
@@ -44,12 +45,16 @@ public record CompletionSummary(Map<Kind, Counts> counts, List<String> issues) {
         }
         try (var connection = JobJournal.connect(journal, true);
              var statement = connection.createStatement();
-             var rows = statement.executeQuery("SELECT path, detail FROM verification_issue")) {
+             var rows = statement.executeQuery("SELECT kind, path, detail FROM verification_issue")) {
             while (rows.next()) {
-                issues.add(rows.getString(1) + " — " + rows.getString(2));
+                if (rows.getString(1).equals("large")) {
+                    largeFiles.add(rows.getString(2) + " — " + rows.getString(3));
+                } else {
+                    issues.add(rows.getString(2) + " — " + rows.getString(3));
+                }
             }
         }
-        return new CompletionSummary(Map.copyOf(counts), List.copyOf(issues));
+        return new CompletionSummary(Map.copyOf(counts), List.copyOf(issues), List.copyOf(largeFiles));
     }
 
     static String issueMessage(String reason) {
