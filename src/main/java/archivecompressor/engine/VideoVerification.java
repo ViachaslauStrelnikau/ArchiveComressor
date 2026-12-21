@@ -105,7 +105,7 @@ final class VideoVerification {
         }
         String video = "streams.stream." + streams.videoTrack() + ".";
         String range = video + "color_range";
-        if (verifiedUnspecifiedSignal && VideoCalibration.hasUnspecifiedColorSignal(source, streams.videoTrack())
+        if (verifiedUnspecifiedSignal && VideoCalibration.hasUnspecifiedRange(source, streams.videoTrack())
                 && "tv".equals(candidate.get(range))) {
             // FFmpeg's HEVC decoder reports limited range even when the SPS carries no signal type.
             candidate = new java.util.HashMap<>(candidate);

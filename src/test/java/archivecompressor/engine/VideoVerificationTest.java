@@ -12,6 +12,22 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class VideoVerificationTest {
     @Test
+    void preservesColorDescriptionWhenOnlyTheRangeIsUnspecified() {
+        var source = new HashMap<>(Map.of("streams.stream.0.color_range", "unknown",
+                "streams.stream.0.color_space", "bt709", "streams.stream.0.color_transfer", "bt709",
+                "streams.stream.0.color_primaries", "bt709"));
+        var candidate = new HashMap<>(source);
+        candidate.put("streams.stream.0.color_range", "tv");
+        candidate.put("streams.stream.0.codec_tag_string", "hvc1");
+        var rate = new VideoProbe.Rate(30, 1);
+        var video = new VideoProbe.Candidate(0, List.of(), List.of(), 320, 240, rate, rate, false);
+        assertFalse(VideoVerification.matchesMetadata(source, candidate, video, false));
+        assertTrue(VideoVerification.matchesMetadata(source, candidate, video, false, true));
+        candidate.put("streams.stream.0.color_space", "smpte170m");
+        assertFalse(VideoVerification.matchesMetadata(source, candidate, video, false, true));
+    }
+
+    @Test
     void acceptsTheDecoderDefaultOnlyWhenAbsentHevcSignalingWasVerified() {
         String range = "streams.stream.0.color_range";
         var source = new HashMap<>(Map.of(range, "unknown"));

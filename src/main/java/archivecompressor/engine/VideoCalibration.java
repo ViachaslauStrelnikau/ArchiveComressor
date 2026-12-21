@@ -110,6 +110,11 @@ final class VideoCalibration {
         boolean unspecifiedSignal = hasUnspecifiedColorSignal(fields, stream.videoTrack());
         if (unspecifiedSignal) {
             HevcRangeSignal.preserveUnspecified(ffmpeg, candidate, work);
+        } else if (hasUnspecifiedRange(fields, stream.videoTrack())
+                && "h264".equals(fields.get("streams.stream." + stream.videoTrack() + ".codec_name"))
+                && hasBt709(fields, stream.videoTrack()) && HevcRangeSignal.hasUnspecifiedBt709(input)) {
+            HevcRangeSignal.preserveUnspecifiedBt709(ffmpeg, candidate, work);
+            unspecifiedSignal = true;
         }
         progress.accept("video_verify");
         return VideoVerification.verify(ffmpeg, ffprobe, input, candidate, work, cpu, unspecifiedSignal);
@@ -119,6 +124,16 @@ final class VideoCalibration {
         String prefix = "streams.stream." + track + ".";
         return COLOR_OPTIONS.keySet().stream().allMatch(key ->
                 List.of("unknown", "unspecified").contains(fields.getOrDefault(prefix + key, "unknown")));
+    }
+
+    static boolean hasUnspecifiedRange(Map<String, String> fields, int track) {
+        return List.of("unknown", "unspecified").contains(fields.getOrDefault("streams.stream." + track + ".color_range", "unknown"));
+    }
+
+    private static boolean hasBt709(Map<String, String> fields, int track) {
+        String prefix = "streams.stream." + track + ".";
+        return List.of("color_space", "color_transfer", "color_primaries").stream()
+                .allMatch(key -> "bt709".equals(fields.get(prefix + key)));
     }
 
     private static void encode(Path ffmpeg, Path input, Path output, Path work, int crf, Map<String, String> fields,

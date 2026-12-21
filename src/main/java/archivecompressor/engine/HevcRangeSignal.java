@@ -28,10 +28,26 @@ final class HevcRangeSignal {
 
     static void preserveUnspecified(Path ffmpeg, Path candidate, Path work) throws IOException {
         Signal signal = inspect(ffmpeg, candidate, work);
-        rewriteMovie(candidate, signal);
+        rewriteMovie(candidate, signal, false);
         if (signal != null && inspect(ffmpeg, candidate, work) != null) {
             throw unsupported();
         }
+    }
+
+    // An nclc box can describe BT.709 without declaring a range. Restrict this
+    // route to that exact source declaration and the matching encoder output.
+    static boolean hasUnspecifiedBt709(Path source) throws IOException {
+        ByteBuffer movie = readMovie(source);
+        if (movie == null) return false;
+        var color = colorBox(movie, "avc1");
+        return color != null && isBt709(movie, color.box(), "nclc");
+    }
+
+    static void preserveUnspecifiedBt709(Path ffmpeg, Path candidate, Path work) throws IOException {
+        Signal signal = inspect(ffmpeg, candidate, work);
+        if (signal == null) throw unsupported();
+        rewriteMovie(candidate, signal, true);
+        if (inspect(ffmpeg, candidate, work) != null) throw unsupported();
     }
 
     private static Signal inspect(Path ffmpeg, Path candidate, Path work) throws IOException {
@@ -68,7 +84,7 @@ final class HevcRangeSignal {
         return new Signal(signal, Integer.parseInt(fields.group(1)));
     }
 
-    private static void rewriteMovie(Path candidate, Signal signal) throws IOException {
+    private static void rewriteMovie(Path candidate, Signal signal, boolean bt709) throws IOException {
         try (var file = FileChannel.open(candidate, READ, WRITE, NOFOLLOW_LINKS)) {
             long end = file.size();
             for (long offset = 0; offset < end;) {
@@ -94,7 +110,11 @@ final class HevcRangeSignal {
                     }
                     var movie = ByteBuffer.allocate((int) size);
                     read(file, movie, offset);
-                    byte[] bytes = rewriteConfiguration(movie, signal);
+                    byte[] bytes = rewriteConfiguration(movie, signal, bt709);
+                    if (bt709) {
+                        if (bytes == null) throw unsupported();
+                        bytes = rewriteColor(ByteBuffer.wrap(bytes));
+                    }
                     if (bytes == null) {
                         return;
                     }
@@ -112,7 +132,7 @@ final class HevcRangeSignal {
         throw unsupported();
     }
 
-    private static byte[] rewriteConfiguration(ByteBuffer movie, Signal signal) throws IOException {
+    private static byte[] rewriteConfiguration(ByteBuffer movie, Signal signal, boolean bt709) throws IOException {
         var chain = new ArrayList<Box>();
         chain.add(new Box(0, movie.capacity()));
         for (Box track : boxes(movie, 8, movie.capacity(), "trak")) {
@@ -128,7 +148,7 @@ final class HevcRangeSignal {
                 throw unsupported();
             }
             Box entry = video.getFirst();
-            if (!boxes(movie, entry.content() + 78, entry.end(), "colr").isEmpty()) {
+            if (!bt709 && !boxes(movie, entry.content() + 78, entry.end(), "colr").isEmpty()) {
                 // Container-level color declarations can override the information in the SPS.
                 throw unsupported();
             }
@@ -180,7 +200,7 @@ final class HevcRangeSignal {
         }
         int spsStart = spsLengthAt + 2;
         byte[] replacement = removeDefaultRange(Arrays.copyOfRange(movie.array(), spsStart, spsStart + spsLength),
-                signal.start(), signal.stop());
+                signal.start(), signal.stop(), bt709);
         int delta = replacement.length - spsLength;
         var updated = ByteBuffer.allocate(movie.capacity() + delta);
         updated.put(movie.array(), 0, spsLengthAt).putShort((short) replacement.length).put(replacement);
@@ -192,6 +212,10 @@ final class HevcRangeSignal {
     }
 
     static byte[] removeDefaultRange(byte[] nal, int signal, int stop) throws IOException {
+        return removeDefaultRange(nal, signal, stop, false);
+    }
+
+    static byte[] removeDefaultRange(byte[] nal, int signal, int stop, boolean bt709) throws IOException {
         if (nal.length < 3 || ((nal[0] >>> 1) & 63) != 33) {
             throw unsupported();
         }
@@ -216,14 +240,23 @@ final class HevcRangeSignal {
         for (int i = signal; i < signal + 6; i++) {
             declaration = (declaration << 1) | bit(rbsp, i);
         }
-        // present=1, video_format=5 (unspecified), full_range=0, colour_description_present=0.
-        if (declaration != 0b110100) {
+        // present=1, video_format=5, full_range=0, with optional colour description.
+        if (declaration != (bt709 ? 0b110101 : 0b110100)) {
             throw unsupported();
         }
-        byte[] updated = new byte[(stop - 5) / 8 + 1];
+        int removed = bt709 ? 29 : 5;
+        if (bt709) {
+            if (stop <= signal + removed) throw unsupported();
+            for (int field = 0; field < 3; field++) {
+                int value = 0;
+                for (int i = 0; i < 8; i++) value = (value << 1) | bit(rbsp, signal + 6 + field * 8 + i);
+                if (value != 1) throw unsupported();
+            }
+        }
+        byte[] updated = new byte[(stop - removed) / 8 + 1];
         for (int i = 0; i <= stop; i++) {
-            if (i < signal || i > signal + 5) {
-                int target = i < signal ? i : i - 5;
+            if (i < signal || i > signal + removed) {
+                int target = i < signal ? i : i - removed;
                 updated[target / 8] |= (byte) (bit(rbsp, i) << (7 - target % 8));
             }
         }
@@ -243,6 +276,79 @@ final class HevcRangeSignal {
             throw unsupported();
         }
         return escaped.toByteArray();
+    }
+
+    private record ColorBox(List<Box> parents, Box box) {}
+
+    private static ColorBox colorBox(ByteBuffer movie, String sampleType) throws IOException {
+        var result = new ArrayList<ColorBox>();
+        for (Box track : boxes(movie, 8, movie.capacity(), "trak")) {
+            Box media = only(movie, track.content(), track.end(), "mdia");
+            Box info = only(movie, media.content(), media.end(), "minf");
+            Box table = only(movie, info.content(), info.end(), "stbl");
+            Box descriptions = only(movie, table.content(), table.end(), "stsd");
+            var samples = boxes(movie, descriptions.content() + 8, descriptions.end(), sampleType);
+            if (samples.isEmpty()) continue;
+            if (samples.size() != 1 || movie.getInt(descriptions.content() + 4) != 1) throw unsupported();
+            Box sample = samples.getFirst();
+            var colors = boxes(movie, sample.content() + 78, sample.end(), "colr");
+            if (colors.isEmpty()) continue;
+            if (colors.size() != 1) throw unsupported();
+            result.add(new ColorBox(List.of(track, media, info, table, descriptions, sample), colors.getFirst()));
+        }
+        if (result.size() > 1) throw unsupported();
+        return result.isEmpty() ? null : result.getFirst();
+    }
+
+    private static boolean isBt709(ByteBuffer movie, Box box, String type) {
+        int size = type.equals("nclc") ? 18 : 19;
+        return box.end() - box.start() == size && movie.getInt(box.content()) == type(type)
+                && movie.getShort(box.content() + 4) == 1 && movie.getShort(box.content() + 6) == 1
+                && movie.getShort(box.content() + 8) == 1
+                && (size == 18 || movie.get(box.content() + 10) == 0);
+    }
+
+    static byte[] rewriteColor(ByteBuffer movie) throws IOException {
+        ColorBox color = colorBox(movie, "hvc1");
+        if (color == null || !isBt709(movie, color.box(), "nclx")) throw unsupported();
+        Box box = color.box();
+        var updated = ByteBuffer.allocate(movie.capacity() - 1);
+        updated.put(movie.array(), 0, box.end() - 1);
+        updated.put(movie.array(), box.end(), movie.capacity() - box.end());
+        updated.putInt(box.start(), 18);
+        updated.putInt(box.content(), type("nclc"));
+        updated.putInt(0, movie.capacity() - 1);
+        for (Box parent : color.parents()) updated.putInt(parent.start(), parent.end() - parent.start() - 1);
+        return updated.array();
+    }
+
+    private static ByteBuffer readMovie(Path path) throws IOException {
+        try (var file = FileChannel.open(path, READ, NOFOLLOW_LINKS)) {
+            long end = file.size();
+            for (long offset = 0; offset < end;) {
+                var header = ByteBuffer.allocate(16);
+                header.limit(8);
+                read(file, header, offset);
+                long size = Integer.toUnsignedLong(header.getInt(0));
+                int kind = header.getInt(4);
+                int headerSize = 8;
+                if (size == 1) {
+                    header.limit(16);
+                    read(file, header, offset);
+                    headerSize = 16;
+                    size = header.getLong(8);
+                }
+                if (size < headerSize || size > end - offset) throw unsupported();
+                if (kind == type("moov")) {
+                    if (headerSize != 8 || size > MAX_MOOV_BYTES) throw unsupported();
+                    var movie = ByteBuffer.allocate((int) size);
+                    read(file, movie, offset);
+                    return movie;
+                }
+                offset += size;
+            }
+        }
+        return null;
     }
 
     private static int bit(byte[] bytes, int position) {
