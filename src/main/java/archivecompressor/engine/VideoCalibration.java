@@ -23,15 +23,16 @@ final class VideoCalibration {
 
     static Optional<Measured> measure(Path ffmpeg, Path ffprobe, Path input, Path work, CompressionSettings.VideoQuality profile)
             throws IOException {
-        return measure(ffmpeg, ffprobe, input, work, profile, null, Parallelism.videoThreads(Runtime.getRuntime().availableProcessors()), ignored -> {});
+        return measure(ffmpeg, ffprobe, input, work, profile, null, Parallelism.videoThreads(Runtime.getRuntime().availableProcessors()), false, ignored -> {});
     }
 
     static Optional<CandidateFile> prepare(Path tools, Path input, ArchivePlan.FileTask file, Path temporary,
-                                           CompressionSettings.VideoQuality profile, int cpu, java.util.function.Consumer<String> progress) throws IOException {
+                                           CompressionSettings.VideoQuality profile, int cpu, boolean legacy,
+                                           java.util.function.Consumer<String> progress) throws IOException {
         Path source = VerifiedCopy.destination(input, file.relativePath(), false);
         String hash = VerifiedCopy.sourceHash(input, file);
         var result = measure(tools.resolve(NativeTools.Tool.FFMPEG.executable),
-                tools.resolve(NativeTools.Tool.FFPROBE.executable), source, temporary.getParent(), profile, temporary, cpu, progress);
+                tools.resolve(NativeTools.Tool.FFPROBE.executable), source, temporary.getParent(), profile, temporary, cpu, legacy, progress);
         if (result.isEmpty()) {
             return Optional.empty();
         }
@@ -50,7 +51,7 @@ final class VideoCalibration {
     }
 
     private static Optional<Measured> measure(Path ffmpeg, Path ffprobe, Path input, Path work,
-                                               CompressionSettings.VideoQuality profile, Path prepared, int cpu,
+                                               CompressionSettings.VideoQuality profile, Path prepared, int cpu, boolean legacy,
                                                java.util.function.Consumer<String> progress) throws IOException {
         if (profile == CompressionSettings.VideoQuality.ORIGINAL || !VideoProbe.supportedName(input)) {
             return Optional.empty();
@@ -74,7 +75,7 @@ final class VideoCalibration {
             throw new VerifiedCopy.CopyFailure("video_insufficient_temporary_space", input);
         }
         try (var scratch = new Scratch(work)) {
-            var result = full(ffmpeg, ffprobe, input, scratch.path, CRF, fields, stream, cpu, progress);
+            var result = full(ffmpeg, ffprobe, input, scratch.path, CRF, fields, stream, cpu, legacy, progress);
             if (result.accepted()) {
                 requireSameSource(input, sourceHash);
                 retainCandidate(scratch.path, prepared);
@@ -97,12 +98,12 @@ final class VideoCalibration {
     }
 
     private static VideoVerification.Measured full(Path ffmpeg, Path ffprobe, Path input, Path work, int crf,
-                                                    Map<String, String> fields, VideoProbe.Candidate stream, int cpu,
+                                                    Map<String, String> fields, VideoProbe.Candidate stream, int cpu, boolean legacy,
                                                     java.util.function.Consumer<String> progress) throws IOException {
         Path candidate = work.resolve("full.mp4");
         Files.deleteIfExists(candidate);
         progress.accept("video_full_" + crf);
-        encode(ffmpeg, input, candidate, work, crf, fields, stream, cpu);
+        encode(ffmpeg, input, candidate, work, crf, fields, stream, cpu, legacy);
         if (!VideoQualityGate.savesEnough(Files.size(input), Files.size(candidate))) {
             throw new VerifiedCopy.CopyFailure("video_no_savings", input);
         }
@@ -121,7 +122,7 @@ final class VideoCalibration {
     }
 
     private static void encode(Path ffmpeg, Path input, Path output, Path work, int crf, Map<String, String> fields,
-                               VideoProbe.Candidate stream, int cpu) throws IOException {
+                               VideoProbe.Candidate stream, int cpu, boolean legacy) throws IOException {
         int decodeThreads = Math.max(1, cpu / 4);
         int frameThreads = Math.min(4, Math.max(1, cpu / 4));
         int pool = Math.max(1, cpu - decodeThreads - frameThreads);
@@ -133,7 +134,7 @@ final class VideoCalibration {
         if (!Integer.toString(stream.mediaTracks().size()).equals(fields.get("format.nb_streams"))) {
             args.addAll(List.of("-movflags", "use_metadata_tags"));
         }
-        args.addAll(List.of("-c:v", "libx265", "-preset", "slow", "-crf", Integer.toString(crf), "-filter_threads", Integer.toString(decodeThreads),
+        args.addAll(List.of("-c:v", "libx265", "-preset", legacy ? "slow" : "medium", "-crf", Integer.toString(crf), "-filter_threads", Integer.toString(decodeThreads),
                 "-x265-params", "pools=" + pool + ":frame-threads=" + frameThreads + ":log-level=error", "-fps_mode", "passthrough", "-tag:v", "hvc1"));
         String prefix = "streams.stream." + stream.videoTrack() + ".";
         for (var field : COLOR_OPTIONS.entrySet()) {

@@ -72,6 +72,18 @@ class JobJournalTest {
     }
 
     @Test
+    void preservesTheVideoProfileVersionWhenReadingAnOlderJob() throws Exception {
+        Path output = temporary.resolve("Результат");
+        var workspace = JobWorkspace.forDestination(output);
+        assertEquals(2, start(sample(output), CompressionSettings.DEFAULT, Parallelism.AUTO, "test").profileVersion());
+        try (var connection = JobJournal.connect(workspace.journal(), false);
+             var statement = connection.createStatement()) {
+            statement.execute("UPDATE job SET profile_version = 1");
+        }
+        assertEquals(1, JobJournal.status(output).profileVersion());
+    }
+
+    @Test
     void persistsPlanSettingsAndPathsAcrossConnections() throws Exception {
         Path output = temporary.resolve("Компактный архив");
         var plan = sample(output);

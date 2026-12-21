@@ -29,7 +29,7 @@ public final class JobJournal {
                            String state, long sourceBytes, int files, int issues, int copied, int errors,
                            long processedBytes, String engineVersion, Instant createdAt, String runToken,
                            int queued, int active, Optional<Path> report, Map<String, String> tools, int archived,
-                           int optimized, long resultBytes, boolean pauseRequested) {}
+                           int optimized, long resultBytes, boolean pauseRequested, int profileVersion) {}
 
     public static Snapshot status(Path output) throws IOException, SQLException {
         return current(JobWorkspace.forDestination(output));
@@ -238,7 +238,7 @@ public final class JobJournal {
                     """ : "0";
             try (var statement = connection.createStatement();
                  var result = statement.executeQuery("""
-                     SELECT job_id, input_path, output_path, jpeg_quality, video_quality, job_limit, state,
+                     SELECT job_id, input_path, output_path, jpeg_quality, video_quality, job_limit, state, profile_version,
                             source_bytes, engine_version, created_at, %s, %s AS pause_requested, %s AS jpeg_progressive,
                             %s AS compress_images, %s AS compress_documents,
                             (SELECT COUNT(*) FROM task) AS files,
@@ -274,7 +274,7 @@ public final class JobJournal {
                         result.getString("run_token"), result.getInt("queued"), result.getInt("active"),
                         Files.isRegularFile(workspace.report(), NOFOLLOW_LINKS) ? Optional.of(workspace.report()) : Optional.empty(),
                         tools, result.getInt("archived"), result.getInt("optimized"), result.getLong("result_bytes"),
-                        result.getBoolean("pause_requested"));
+                        result.getBoolean("pause_requested"), result.getInt("profile_version"));
             }
         }
     }
@@ -360,7 +360,7 @@ public final class JobJournal {
                 INSERT INTO job (singleton, job_id, input_path, output_path, jpeg_quality, video_quality,
                                  job_limit, engine_version, profile_version, state, source_bytes, created_at, overwrite_existing,
                                  jpeg_progressive, compress_images, compress_documents)
-                VALUES (1, ?, ?, ?, ?, ?, ?, ?, 1, 'planned', ?, ?, ?, ?, ?, ?)
+                VALUES (1, ?, ?, ?, ?, ?, ?, ?, 2, 'planned', ?, ?, ?, ?, ?, ?)
                 """)) {
             insert.setString(1, UUID.randomUUID().toString());
             insert.setString(2, plan.paths().input().toString());
