@@ -10,6 +10,7 @@ import java.util.List;
 
 final class VideoQualityGate {
     static final String VMAF_MODEL = "vmaf_v0.6.1";
+    static final double MIN_VMAF = 80;
     private static final int MAX_FRAMES = 1_000_000;
 
     record Scores(double mean, double percentile05) {}
@@ -17,7 +18,11 @@ final class VideoQualityGate {
     private VideoQualityGate() {}
 
     static boolean passes(long sourceBytes, long resultBytes, Scores scores) {
-        return savesEnough(sourceBytes, resultBytes) && passesVmaf(scores);
+        return passes(sourceBytes, resultBytes, scores, MIN_VMAF);
+    }
+
+    static boolean passes(long sourceBytes, long resultBytes, Scores scores, double minimum) {
+        return savesEnough(sourceBytes, resultBytes) && passesVmaf(scores, minimum);
     }
 
     static boolean savesEnough(long sourceBytes, long resultBytes) {
@@ -26,9 +31,9 @@ final class VideoQualityGate {
         return sourceBytes > 0 && resultBytes > 0 && resultBytes <= maximum;
     }
 
-    static boolean passesVmaf(Scores scores) {
+    static boolean passesVmaf(Scores scores, double minimum) {
         return valid(scores.mean()) && valid(scores.percentile05())
-                && scores.mean() >= 90 && scores.percentile05() >= 90;
+                && scores.mean() >= minimum && scores.percentile05() >= minimum;
     }
 
     static Scores read(Path log, int frames) throws IOException {

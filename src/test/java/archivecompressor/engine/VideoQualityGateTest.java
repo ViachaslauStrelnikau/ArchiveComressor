@@ -18,10 +18,18 @@ class VideoQualityGateTest {
 
     @Test
     void requiresSavingsAndBothVmafThresholds() {
-        assertTrue(VideoQualityGate.passes(101, 85, new VideoQualityGate.Scores(90, 90)));
-        assertFalse(VideoQualityGate.passes(101, 86, new VideoQualityGate.Scores(90, 90)));
-        assertFalse(VideoQualityGate.passes(100, 80, new VideoQualityGate.Scores(89.99, 90)));
-        assertFalse(VideoQualityGate.passes(100, 80, new VideoQualityGate.Scores(95, 89.99)));
+        assertTrue(VideoQualityGate.passes(101, 85, new VideoQualityGate.Scores(80, 80)));
+        assertFalse(VideoQualityGate.passes(101, 86, new VideoQualityGate.Scores(80, 80)));
+        assertFalse(VideoQualityGate.passes(100, 80, new VideoQualityGate.Scores(79.99, 80)));
+        assertFalse(VideoQualityGate.passes(100, 80, new VideoQualityGate.Scores(95, 79.99)));
+        assertFalse(VideoQualityGate.passes(100, 80, new VideoQualityGate.Scores(Double.NaN, 90)));
+    }
+
+    @Test
+    void retainsThePreviousThresholdForResumedJobs() {
+        var scores = new VideoQualityGate.Scores(89, 85);
+        assertTrue(VideoQualityGate.passes(100, 80, scores));
+        assertFalse(VideoQualityGate.passes(100, 80, scores, 90));
     }
 
     @Test

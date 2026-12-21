@@ -31,6 +31,10 @@ final class VideoVerification {
         boolean accepted() {
             return VideoQualityGate.passes(sourceBytes, resultBytes, scores);
         }
+
+        boolean accepted(double minimum) {
+            return VideoQualityGate.passes(sourceBytes, resultBytes, scores, minimum);
+        }
     }
 
     private VideoVerification() {}

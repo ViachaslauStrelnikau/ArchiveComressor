@@ -233,7 +233,7 @@ public final class CopyJob {
             if (pending == null) {
                 pending = drain(journal, roots, stage, jobs, cancellation, stored.jobId(),
                         LosslessImage.configured(stored.tools()), NativeTools.jpegProfile(stored.tools()),
-                        stored.compression(), stored.profileVersion() < 2, NativeTools.videoAvailable(stored.tools()),
+                        stored.compression(), stored.profileVersion(), NativeTools.videoAvailable(stored.tools()),
                         stored.compression().compressImages() && stored.compression().jpegQuality().isPresent()
                                 && NativeTools.jpeg2000Available(stored.tools()), overwrite);
             }
@@ -287,7 +287,7 @@ public final class CopyJob {
 
     private String drain(JournalTasks journal, ArchivePaths roots, Path stage, Parallelism jobs, Cancellation cancellation,
                          String jobId, LosslessImage images, JpegCalibration jpegProfile, CompressionSettings compression,
-                         boolean legacyVideo, boolean videoAvailable, boolean jp2Available, boolean overwrite)
+                         int profileVersion, boolean videoAvailable, boolean jp2Available, boolean overwrite)
             throws IOException, SQLException {
         int limit = jobs.workers(4L * 1024 * 1024);
         var imageMemory = ImageMemoryBudget.system();
@@ -432,7 +432,7 @@ public final class CopyJob {
                     boolean convertJpeg2000 = convertJp2;
                     Jpeg2000Info.Image expectedJp2 = jp2Info;
                     results.submit(() -> prepare(roots, stage, claimed, images, imageWork, useJpegProfile ? jpegProfile : null,
-                            compression, stagedBytes, jobId, overwrite, encodeVideo, copyReason, taskVideoCpu, legacyVideo,
+                            compression, stagedBytes, jobId, overwrite, encodeVideo, copyReason, taskVideoCpu, profileVersion,
                             convertJpeg2000, imageCopyReason, expectedJp2));
                     active++;
                     reserved += stagedBytes;
@@ -615,7 +615,7 @@ public final class CopyJob {
 
     private Staging prepare(ArchivePaths roots, Path stage, JournalTasks.Task task, LosslessImage images,
                             ImageWork image, JpegCalibration jpegProfile, CompressionSettings compression,
-                            long reservedBytes, String jobId, boolean overwrite, boolean encodeVideo, String videoCopyReason, int videoCpu, boolean legacyVideo,
+                            long reservedBytes, String jobId, boolean overwrite, boolean encodeVideo, String videoCopyReason, int videoCpu, int profileVersion,
                             boolean convertJp2, String jp2Reason, Jpeg2000Info.Image expectedJp2) {
         Path temporary = part(stage, task);
         var memoryCost = image == null ? null : image.cost();
@@ -656,7 +656,8 @@ public final class CopyJob {
                     Path target = VerifiedCopy.destination(roots.output(), task.publicationPath(true), false);
                     VerifiedCopy.requirePublishTarget(target, overwrite && task.movOutput() == null);
                     var result = VideoCalibration.prepare(NativeTools.configuredDirectory(), roots.input(), task.file(),
-                            temporary, compression.videoQuality(), videoCpu, legacyVideo, stageName -> events.accept(
+                            temporary, compression.videoQuality(), videoCpu, profileVersion < 2,
+                            profileVersion < 3 ? 90 : VideoQualityGate.MIN_VMAF, stageName -> events.accept(
                                     new JobEvent.Progress(jobId, task.ordinal(), task.file().relativePath(), stageName, 0)));
                     if (result.isPresent()) {
                         var candidate = result.orElseThrow();

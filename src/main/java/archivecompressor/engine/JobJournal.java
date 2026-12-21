@@ -360,7 +360,7 @@ public final class JobJournal {
                 INSERT INTO job (singleton, job_id, input_path, output_path, jpeg_quality, video_quality,
                                  job_limit, engine_version, profile_version, state, source_bytes, created_at, overwrite_existing,
                                  jpeg_progressive, compress_images, compress_documents)
-                VALUES (1, ?, ?, ?, ?, ?, ?, ?, 2, 'planned', ?, ?, ?, ?, ?, ?)
+                VALUES (1, ?, ?, ?, ?, ?, ?, ?, 3, 'planned', ?, ?, ?, ?, ?, ?)
                 """)) {
             insert.setString(1, UUID.randomUUID().toString());
             insert.setString(2, plan.paths().input().toString());

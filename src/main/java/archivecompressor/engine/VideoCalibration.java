@@ -23,16 +23,16 @@ final class VideoCalibration {
 
     static Optional<Measured> measure(Path ffmpeg, Path ffprobe, Path input, Path work, CompressionSettings.VideoQuality profile)
             throws IOException {
-        return measure(ffmpeg, ffprobe, input, work, profile, null, Parallelism.videoThreads(Runtime.getRuntime().availableProcessors()), false, ignored -> {});
+        return measure(ffmpeg, ffprobe, input, work, profile, null, Parallelism.videoThreads(Runtime.getRuntime().availableProcessors()), false, VideoQualityGate.MIN_VMAF, ignored -> {});
     }
 
     static Optional<CandidateFile> prepare(Path tools, Path input, ArchivePlan.FileTask file, Path temporary,
-                                           CompressionSettings.VideoQuality profile, int cpu, boolean legacy,
+                                           CompressionSettings.VideoQuality profile, int cpu, boolean legacy, double minimum,
                                            java.util.function.Consumer<String> progress) throws IOException {
         Path source = VerifiedCopy.destination(input, file.relativePath(), false);
         String hash = VerifiedCopy.sourceHash(input, file);
         var result = measure(tools.resolve(NativeTools.Tool.FFMPEG.executable),
-                tools.resolve(NativeTools.Tool.FFPROBE.executable), source, temporary.getParent(), profile, temporary, cpu, legacy, progress);
+                tools.resolve(NativeTools.Tool.FFPROBE.executable), source, temporary.getParent(), profile, temporary, cpu, legacy, minimum, progress);
         if (result.isEmpty()) {
             return Optional.empty();
         }
@@ -51,7 +51,7 @@ final class VideoCalibration {
     }
 
     private static Optional<Measured> measure(Path ffmpeg, Path ffprobe, Path input, Path work,
-                                               CompressionSettings.VideoQuality profile, Path prepared, int cpu, boolean legacy,
+                                               CompressionSettings.VideoQuality profile, Path prepared, int cpu, boolean legacy, double minimum,
                                                java.util.function.Consumer<String> progress) throws IOException {
         if (profile == CompressionSettings.VideoQuality.ORIGINAL || !VideoProbe.supportedName(input)) {
             return Optional.empty();
@@ -76,7 +76,7 @@ final class VideoCalibration {
         }
         try (var scratch = new Scratch(work)) {
             var result = full(ffmpeg, ffprobe, input, scratch.path, CRF, fields, stream, cpu, legacy, progress);
-            if (result.accepted()) {
+            if (result.accepted(minimum)) {
                 requireSameSource(input, sourceHash);
                 retainCandidate(scratch.path, prepared);
                 return Optional.of(new Measured(CRF, result));
