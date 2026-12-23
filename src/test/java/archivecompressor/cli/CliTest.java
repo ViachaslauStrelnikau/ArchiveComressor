@@ -16,6 +16,7 @@ import java.util.Optional;
 import java.util.OptionalInt;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class CliTest {
@@ -34,6 +35,24 @@ class CliTest {
         assertEquals(Optional.of(CompressionSettings.DEFAULT), request.compression());
         assertEquals(Optional.of(Parallelism.AUTO), request.jobs());
         assertEquals(Cli.Format.TEXT, request.format());
+        assertTrue(request.includeHidden());
+        assertFalse(request.verifyOutput());
+    }
+
+    @Test
+    void acceptsGuiArchiveOptionsForRun() {
+        assertEquals(0, invoke("run", "--input", "a", "--output", "b", "--compress-documents", "off",
+                "--include-hidden", "off", "--verify-output", "on"));
+        var request = requests.getFirst();
+        assertFalse(request.compression().orElseThrow().compressDocuments());
+        assertFalse(request.includeHidden());
+        assertTrue(request.verifyOutput());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"--compress-documents", "--include-hidden", "--verify-output"})
+    void rejectsInvalidArchiveToggleValues(String flag) {
+        assertUsageError("run", "--input", "a", "--output", "b", flag, "invalid");
     }
 
     @Test
@@ -72,8 +91,9 @@ class CliTest {
         assertEquals(Optional.empty(), requests.getFirst().jobs());
         assertEquals(Optional.empty(), requests.getFirst().compression());
 
-        assertEquals(0, invoke("resume", "--output", "b", "--jobs", "auto"));
+        assertEquals(0, invoke("resume", "--output", "b", "--jobs", "auto", "--verify-output", "on"));
         assertEquals(Optional.of(Parallelism.AUTO), requests.getLast().jobs());
+        assertTrue(requests.getLast().verifyOutput());
     }
 
     @Test
@@ -85,6 +105,9 @@ class CliTest {
         assertUsageError("status", "--output", "b", "--input", "a");
         assertUsageError("run", "--input", "a", "--output", "b", "--video-quality", "medium");
         assertUsageError("status", "--output", "b", "--format", "xml");
+        assertUsageError("resume", "--output", "b", "--include-hidden", "off");
+        assertUsageError("resume", "--output", "b", "--compress-documents", "off");
+        assertUsageError("analyze", "--input", "a", "--output", "b", "--verify-output", "on");
     }
 
     @ParameterizedTest

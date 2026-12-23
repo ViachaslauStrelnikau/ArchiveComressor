@@ -13,12 +13,17 @@ import java.util.Map;
 final class AnalyzeCommand {
     private AnalyzeCommand() {}
 
+    static ArchivePlan plan(Cli.Request request) throws IOException {
+        return new ArchivePlanner().analyze(request.input().orElseThrow(), request.output(),
+                request.jobs().orElseThrow(), request.includeHidden(), ignored -> {});
+    }
+
     static int execute(Cli.Request request, PrintWriter out, PrintWriter err) {
         var output = new LinkedHashMap<String, Object>();
         output.put("schemaVersion", 1);
         output.put("command", "analyze");
         try {
-            ArchivePlan plan = new ArchivePlanner().analyze(request.input().orElseThrow(), request.output(), request.jobs().orElseThrow());
+            ArchivePlan plan = plan(request);
             output.put("event", "plan_ready");
             output.put("input", plan.paths().input().toString());
             output.put("destination", plan.paths().output().toString());

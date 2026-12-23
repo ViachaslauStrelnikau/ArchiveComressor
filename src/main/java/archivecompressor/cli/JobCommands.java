@@ -40,9 +40,9 @@ final class JobCommands {
         }, "archive-compress-stop");
         Runtime.getRuntime().addShutdownHook(shutdown);
         try {
-            var engine = new CopyJob(new ProgressOutput(request, out, err));
+            var engine = new CopyJob(new ProgressOutput(request, out, err), request.verifyOutput());
             var job = request.command() == Cli.Command.RUN
-                    ? engine.start(request.input().orElseThrow(), request.output(), request.compression().orElseThrow(),
+                    ? engine.start(AnalyzeCommand.plan(request), request.compression().orElseThrow(),
                             request.jobs().orElseThrow(), version, cancellation)
                     : engine.resume(request.output(), request.jobs(), cancellation);
             printSnapshot(request, out, job, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start));

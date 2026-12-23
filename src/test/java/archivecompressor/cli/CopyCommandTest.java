@@ -1,16 +1,22 @@
 package archivecompressor.cli;
 
+import archivecompressor.engine.JobJournal;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import java.io.IOException;
 import java.io.PrintWriter;
 import java.io.StringWriter;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -65,6 +71,56 @@ class CopyCommandTest {
         assertTrue(lines.get(lines.size() - 2).contains("\"event\":\"task_finished\""));
         assertTrue(lines.getLast().contains("\"event\":\"summary\""));
         assertEquals("", err.toString());
+    }
+
+    @Test
+    void analyzesAndRunsWithHiddenFilesExcludedAndDocumentsCopied() throws Exception {
+        Path hiddenFile = Files.writeString(input.resolve("Скрытый файл.txt"), "скрытый");
+        Files.setAttribute(hiddenFile, "dos:hidden", true);
+        Path hiddenFolder = Files.createDirectory(input.resolve("Скрытая папка"));
+        Files.setAttribute(hiddenFolder, "dos:hidden", true);
+        Files.writeString(hiddenFolder.resolve("Документ.txt"), "в скрытой папке");
+
+        assertEquals(0, invoke("analyze", "--input", input.toString(), "--output", output.toString(),
+                "--include-hidden", "off", "--compress-documents", "off", "--format", "json"));
+        assertTrue(out.toString().contains("\"files\":1"));
+        assertFalse(Files.exists(output));
+
+        assertEquals(0, invoke("run", "--input", input.toString(), "--output", output.toString(),
+                "--include-hidden", "off", "--compress-documents", "off"));
+        var job = JobJournal.status(output);
+        assertFalse(job.compression().compressDocuments());
+        assertEquals(1, job.copied());
+        assertEquals(-1, Files.mismatch(input.resolve("=ячейка, данные.txt"), output.resolve("=ячейка, данные.txt")));
+        assertFalse(Files.exists(output.resolve(hiddenFile.getFileName())));
+        assertFalse(Files.exists(output.resolve(hiddenFolder.getFileName())));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"on", "off"})
+    void honorsFinalVerificationWhenAnOutputDisappearsAfterPublication(String verification) throws Exception {
+        var stdout = new PrintWriter(out) {
+            @Override
+            public void println(String line) {
+                super.println(line);
+                if (line.contains("\"event\":\"task_finished\"")) {
+                    try {
+                        Files.delete(output.resolve("=ячейка, данные.txt"));
+                    } catch (IOException ex) {
+                        throw new UncheckedIOException(ex);
+                    }
+                }
+            }
+        };
+        boolean enabled = verification.equals("on");
+        int code = Cli.run(new String[]{"run", "--input", input.toString(), "--output", output.toString(),
+                        "--compress-documents", "off", "--verify-output", verification, "--format", "jsonl"},
+                stdout, new PrintWriter(err), "test",
+                (request, progress, errors) -> JobCommands.execute(request, progress, errors, "test"));
+
+        assertEquals(enabled ? 3 : 0, code);
+        Path report = JobJournal.status(output).report().orElseThrow();
+        assertEquals(enabled, Files.readString(report).contains("Выходной файл отсутствует."));
     }
 
     private int invoke(String... args) {

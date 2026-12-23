@@ -28,10 +28,12 @@ final class Cli {
             "130 Задание остановлено");
 
     enum Command {
-        ANALYZE("Построить план и оценить место", Option.INPUT, Option.OUTPUT, Option.IMAGE, Option.VIDEO, Option.JOBS, Option.FORMAT),
-        RUN("Выполнить новое задание", Option.INPUT, Option.OUTPUT, Option.IMAGE, Option.VIDEO, Option.JOBS, Option.FORMAT),
+        ANALYZE("Построить план и оценить место", Option.INPUT, Option.OUTPUT, Option.IMAGE, Option.VIDEO,
+                Option.DOCUMENTS, Option.HIDDEN, Option.JOBS, Option.FORMAT),
+        RUN("Выполнить новое задание", Option.INPUT, Option.OUTPUT, Option.IMAGE, Option.VIDEO,
+                Option.DOCUMENTS, Option.HIDDEN, Option.VERIFY, Option.JOBS, Option.FORMAT),
         PAUSE("Запросить паузу и дождаться подтверждения", Option.OUTPUT, Option.FORMAT),
-        RESUME("Возобновить задание из журнала", Option.OUTPUT, Option.JOBS, Option.FORMAT),
+        RESUME("Возобновить задание из журнала", Option.OUTPUT, Option.VERIFY, Option.JOBS, Option.FORMAT),
         STATUS("Прочитать сохранённое состояние", Option.OUTPUT, Option.FORMAT);
 
         final String description;
@@ -55,6 +57,9 @@ final class Cli {
                 CompressionSettings.DEFAULT.jpegQuality().orElseThrow()), false),
         VIDEO("--video-quality", "пресет", "Пресеты " + choices(VideoQuality.values())
                 + ". По умолчанию " + key(CompressionSettings.DEFAULT.videoQuality()) + ".", false),
+        DOCUMENTS("--compress-documents", "on|off", "Сжимать документы в ZIP. По умолчанию on.", false),
+        HIDDEN("--include-hidden", "on|off", "Обрабатывать скрытые файлы и папки. По умолчанию on.", false),
+        VERIFY("--verify-output", "on|off", "Проверять выходные файлы и папки после обработки. По умолчанию off.", false),
         JOBS("--jobs", "значение", "auto или положительное целое, например 1 для последовательной обработки.", false),
         FORMAT("--format", "значение", "Формат " + choices(Format.values()) + ". По умолчанию text.", false);
 
@@ -76,7 +81,7 @@ final class Cli {
     }
 
     record Request(Command command, Optional<Path> input, Path output, Optional<CompressionSettings> compression,
-                   Optional<Parallelism> jobs, Format format) {}
+                   Optional<Parallelism> jobs, Format format, boolean includeHidden, boolean verifyOutput) {}
 
     @FunctionalInterface
     interface Handler {
@@ -147,9 +152,24 @@ final class Cli {
                 }
                 quality = OptionalInt.of(parsed);
             }
-            compression = Optional.of(new CompressionSettings(quality, video));
+            compression = Optional.of(new CompressionSettings(quality, video, CompressionSettings.DEFAULT.jpegProgressive(),
+                    CompressionSettings.DEFAULT.compressImages(),
+                    toggle(values, Option.DOCUMENTS, CompressionSettings.DEFAULT.compressDocuments())));
         }
-        return new Request(command, input, output, compression, jobs, format);
+        return new Request(command, input, output, compression, jobs, format,
+                toggle(values, Option.HIDDEN, true), toggle(values, Option.VERIFY, false));
+    }
+
+    private static boolean toggle(Map<Option, String> values, Option option, boolean defaultValue) {
+        String value = values.get(option);
+        if (value == null) {
+            return defaultValue;
+        }
+        return switch (value) {
+            case "on" -> true;
+            case "off" -> false;
+            default -> throw invalid(option, value);
+        };
     }
 
     private static Parallelism parallelism(String value) {
