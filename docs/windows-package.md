@@ -38,6 +38,10 @@ $env:ARCHIVE_COMPRESS_VIDEO_KIT = 'C:/Builds/ffmpeg-win64-gpl'
 
 Если заданы обе переменные, workflow проверяет SHA-256 комплекта, создаёт контрольный ролик через `libx264`, проверяет сжатие в HEVC из упакованного EXE и публикует `ffmpeg-source.zip` рядом с EXE. Если задана одна переменная, сборка завершается ошибкой. Если обе пусты, workflow выпускает сборку с копированием видео.
 
+Комплект для Windows x64 содержит статическую сборку BtbN `n8.1.4-43-gfc652537fd-20261222`. Архив исходников содержит коммит FFmpeg `fc652537fd46691a7f29c9dcd2de4aaca45cec6f`, сценарии BtbN и 97 архивов зависимостей из того же прогона. Для двух архивов удалены служебные данные Git. Проверка подтвердила совпадение исходных файлов, прав доступа и целей ссылок. SHA-256 комплекта — `8fbe4d9dbb0788b18f1a13da02ace892c111f67ab798412542cc3c76bd2f400c`. [Комплект FFmpeg](https://github.com/ViachaslauStrelnikau/ArchiveComressor/releases/tag/ffmpeg-kit-n8.1.4-43-gfc652537fd) · [Прогон BtbN](https://github.com/FFmpeg-Builds/FFmpeg-Builds/actions/runs/51053458427)
+
+Проверены скачанный публичный EXE, его SHA-256, встроенные `ffmpeg.exe` и `ffprobe.exe` и SHA-256 опубликованного архива исходников. На контрольном ролике сборка `windows-build-48.1` преобразовала H.264 в HEVC и уменьшила размер с 212 771 до 69 610 байт. Длительность и количество кадров совпали, 1 с и 25 кадров. [Публичная сборка](https://github.com/ViachaslauStrelnikau/ArchiveComressor/releases/tag/windows-build-48.1) · [Прогон GitHub Actions](https://github.com/ViachaslauStrelnikau/ArchiveComressor/actions/runs/51277355578)
+
 ## Локальная приёмка
 
 - Из распакованного ZIP открыто графическое окно. Консоль проверена с пустым `JAVA_HOME`, без Java в `PATH` и из другой рабочей папки.
