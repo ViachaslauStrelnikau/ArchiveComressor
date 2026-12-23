@@ -30,6 +30,8 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          FFMPEG_KIT_URL: ${{ vars.ARCHIVE_COMPRESS_FFMPEG_KIT_URL }}
+          FFMPEG_KIT_SHA256: ${{ vars.ARCHIVE_COMPRESS_FFMPEG_KIT_SHA256 }}
         run: |
           $ErrorActionPreference = 'Stop'
           $sevenZip = Join-Path $env:ProgramFiles '7-Zip/7z.exe'
@@ -37,7 +39,15 @@ jobs:
           $env:JAVA_HOME = $kit.JavaHome
           & mvn.cmd --batch-mode --no-transfer-progress verify
           if ($LASTEXITCODE -ne 0) { throw 'Maven verify failed.' }
-          ./scripts/package-windows.ps1 -Destination 'target/windows' -JavaHome $kit.JavaHome -ToolsDirectory $kit.ToolsDirectory -SfxStub $kit.SfxStub -SevenZip $sevenZip
+          $video = @{}
+          if ($env:FFMPEG_KIT_URL -or $env:FFMPEG_KIT_SHA256) {
+            $releaseVideo = ./scripts/windows/prepare-video-release.ps1 -Destination 'target/release-video' -SevenZip $sevenZip -KitUrl $env:FFMPEG_KIT_URL -KitSha256 $env:FFMPEG_KIT_SHA256
+            $video.VideoKit = $releaseVideo.VideoKit
+          }
+          ./scripts/package-windows.ps1 -Destination 'target/windows' -JavaHome $kit.JavaHome -ToolsDirectory $kit.ToolsDirectory -SfxStub $kit.SfxStub -SevenZip $sevenZip @video
+          if ($video.VideoKit) {
+            Copy-Item -LiteralPath $releaseVideo.SourceArchive -Destination 'target/windows/ffmpeg-source.zip'
+          }
 
       - name: Verify the embedded runtime and compression tools
         shell: pwsh
@@ -79,6 +89,9 @@ jobs:
               (Get-ChildItem -LiteralPath $work -Directory -Force -Filter '.archive-compress-*')) {
               throw 'Completed workspace was not cleaned up or the final report was lost.'
           }
+          if (Test-Path -LiteralPath 'target/windows/ffmpeg-source.zip' -PathType Leaf) {
+            ./scripts/windows/test-packaged-video.ps1 -Image $image -Work $work
+          }
 
       - uses: actions/upload-artifact@v7
         with:
@@ -86,6 +99,7 @@ jobs:
           path: |
             target/windows/ArchiveCompress.exe
             target/windows/ArchiveCompress.exe.sha256
+            target/windows/ffmpeg-source.zip
           if-no-files-found: error
           compression-level: 0
 
@@ -110,12 +124,17 @@ jobs:
         run: |
           tr -d '\r' < ArchiveCompress.exe.sha256 | sha256sum --check --strict
           build="$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
+          assets=(ArchiveCompress.exe ArchiveCompress.exe.sha256)
           {
             printf '%s\n\n' 'Испытательная сборка ArchiveCompress для Windows x64.'
             printf '%s\n\n' 'Запустите ArchiveCompress.exe. Java 25 и утилиты сжатия уже включены.'
+            if [[ -f ffmpeg-source.zip ]]; then
+              assets+=(ffmpeg-source.zip)
+              printf '%s\n\n' 'FFmpeg включён. Соответствующие исходники находятся в ffmpeg-source.zip.'
+            fi
             printf '[Сборка GitHub Actions](%s/%s/actions/runs/%s)\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
           } > release-notes.md
-          gh release create "windows-build-$build" ArchiveCompress.exe ArchiveCompress.exe.sha256 \
+          gh release create "windows-build-$build" "${assets[@]}" \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "ArchiveCompress Windows build $build" \
