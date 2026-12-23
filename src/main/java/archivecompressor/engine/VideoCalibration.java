@@ -21,12 +21,12 @@ final class VideoCalibration {
     private VideoCalibration() {}
 
     static Optional<CandidateFile> prepare(Path tools, Path input, ArchivePlan.FileTask file, Path temporary,
-                                           CompressionSettings.VideoQuality profile, int cpu, boolean legacy, double minimum,
+                                           CompressionSettings.VideoQuality profile, int cpu, int profileVersion, double minimum,
                                            java.util.function.Consumer<String> progress) throws IOException {
         Path source = VerifiedCopy.destination(input, file.relativePath(), false);
         String hash = VerifiedCopy.sourceHash(input, file);
         var result = encodeCandidate(tools.resolve(NativeTools.Tool.FFMPEG.executable),
-                tools.resolve(NativeTools.Tool.FFPROBE.executable), source, temporary.getParent(), profile, temporary, cpu, legacy, minimum, progress);
+                tools.resolve(NativeTools.Tool.FFPROBE.executable), source, temporary.getParent(), profile, temporary, cpu, profileVersion, minimum, progress);
         if (result.isEmpty()) {
             return Optional.empty();
         }
@@ -45,7 +45,7 @@ final class VideoCalibration {
     }
 
     private static OptionalLong encodeCandidate(Path ffmpeg, Path ffprobe, Path input, Path work,
-                                               CompressionSettings.VideoQuality profile, Path prepared, int cpu, boolean legacy, double minimum,
+                                               CompressionSettings.VideoQuality profile, Path prepared, int cpu, int profileVersion, double minimum,
                                                java.util.function.Consumer<String> progress) throws IOException {
         if (profile == CompressionSettings.VideoQuality.ORIGINAL || !VideoProbe.supportedName(input)) {
             return OptionalLong.empty();
@@ -64,7 +64,7 @@ final class VideoCalibration {
         try (var scratch = new Scratch(work)) {
             var candidate = scratch.path.resolve("full.mp4");
             progress.accept("video_full_" + CRF);
-            encode(ffmpeg, input, candidate, scratch.path, CRF, fields, stream, cpu, legacy);
+            encode(ffmpeg, input, candidate, scratch.path, CRF, fields, stream, cpu, preset(profile, profileVersion));
             long resultBytes = Files.size(candidate);
             if (!VideoQualityGate.savesEnough(Files.size(input), resultBytes)) {
                 throw new VerifiedCopy.CopyFailure("video_no_savings", input);
@@ -119,8 +119,15 @@ final class VideoCalibration {
                 .allMatch(key -> "bt709".equals(fields.get(prefix + key)));
     }
 
+    static String preset(CompressionSettings.VideoQuality profile, int profileVersion) {
+        if (profileVersion < 2) {
+            return "slow";
+        }
+        return profile == CompressionSettings.VideoQuality.FAST && profileVersion >= 4 ? "faster" : "medium";
+    }
+
     private static void encode(Path ffmpeg, Path input, Path output, Path work, int crf, Map<String, String> fields,
-                               VideoProbe.Candidate stream, int cpu, boolean legacy) throws IOException {
+                               VideoProbe.Candidate stream, int cpu, String preset) throws IOException {
         int decodeThreads = Math.max(1, cpu / 4);
         int frameThreads = Math.min(4, Math.max(1, cpu / 4));
         int pool = Math.max(1, cpu - decodeThreads - frameThreads);
@@ -132,7 +139,7 @@ final class VideoCalibration {
         if (!Integer.toString(stream.mediaTracks().size()).equals(fields.get("format.nb_streams"))) {
             args.addAll(List.of("-movflags", "use_metadata_tags"));
         }
-        args.addAll(List.of("-c:v", "libx265", "-preset", legacy ? "slow" : "medium", "-crf", Integer.toString(crf), "-filter_threads", Integer.toString(decodeThreads),
+        args.addAll(List.of("-c:v", "libx265", "-preset", preset, "-crf", Integer.toString(crf), "-filter_threads", Integer.toString(decodeThreads),
                 "-x265-params", "pools=" + pool + ":frame-threads=" + frameThreads + ":log-level=error", "-fps_mode", "passthrough", "-tag:v", "hvc1"));
         String prefix = "streams.stream." + stream.videoTrack() + ".";
         for (var field : COLOR_OPTIONS.entrySet()) {

@@ -75,7 +75,7 @@ class JobJournalTest {
     void preservesTheVideoProfileVersionWhenReadingAnOlderJob() throws Exception {
         Path output = temporary.resolve("Результат");
         var workspace = JobWorkspace.forDestination(output);
-        assertEquals(3, start(sample(output), CompressionSettings.DEFAULT, Parallelism.AUTO, "test").profileVersion());
+        assertEquals(4, start(sample(output), CompressionSettings.DEFAULT, Parallelism.AUTO, "test").profileVersion());
         try (var connection = JobJournal.connect(workspace.journal(), false);
              var statement = connection.createStatement()) {
             statement.execute("UPDATE job SET profile_version = 1");

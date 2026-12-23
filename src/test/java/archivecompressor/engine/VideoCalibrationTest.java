@@ -13,6 +13,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class VideoCalibrationTest {
     @Test
+    void fastPresetChangesOnlyForNewFastJobs() {
+        assertEquals("slow", VideoCalibration.preset(CompressionSettings.VideoQuality.HIGH, 1));
+        assertEquals("medium", VideoCalibration.preset(CompressionSettings.VideoQuality.FAST, 3));
+        assertEquals("medium", VideoCalibration.preset(CompressionSettings.VideoQuality.HIGH, 4));
+        assertEquals("faster", VideoCalibration.preset(CompressionSettings.VideoQuality.FAST, 4));
+    }
+    @Test
     void leavesExplicitRangeAndColorDescriptionOnTheNormalEncodingPath() {
         assertTrue(VideoCalibration.hasUnspecifiedColorSignal(Map.of(
                 "streams.stream.0.color_range", "unknown", "streams.stream.0.color_space", "unspecified"), 0));

@@ -656,7 +656,7 @@ public final class CopyJob {
                     Path target = VerifiedCopy.destination(roots.output(), task.publicationPath(true), false);
                     VerifiedCopy.requirePublishTarget(target, overwrite && task.movOutput() == null);
                     var result = VideoCalibration.prepare(NativeTools.configuredDirectory(), roots.input(), task.file(),
-                            temporary, compression.videoQuality(), videoCpu, profileVersion < 2,
+                            temporary, compression.videoQuality(), videoCpu, profileVersion,
                             profileVersion < 3 ? 90 : VideoQualityGate.MIN_VMAF, stageName -> events.accept(
                                     new JobEvent.Progress(jobId, task.ordinal(), task.file().relativePath(), stageName, 0)));
                     if (result.isPresent()) {
