@@ -9,6 +9,9 @@ import org.junit.jupiter.api.Test;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.OptionalInt;
+import java.util.UUID;
+import java.util.prefs.BackingStoreException;
+import java.util.prefs.Preferences;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -16,6 +19,19 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DesktopSettingsTest {
+    @Test
+    void documentCompressionDefaultsToOffAndKeepsSavedOptIn() throws BackingStoreException {
+        var preferences = Preferences.userRoot().node("archivecompressor-test-" + UUID.randomUUID());
+        try {
+            assertFalse(DesktopSettings.load(preferences).compression().compressDocuments());
+
+            preferences.putBoolean("compressDocuments", true);
+            assertTrue(DesktopSettings.load(preferences).compression().compressDocuments());
+        } finally {
+            preferences.removeNode();
+        }
+    }
+
     @Test
     void defaultsAndPlanValidityFollowPathsProfilesAndParallelism() {
         var defaults = DesktopSettings.DEFAULT;

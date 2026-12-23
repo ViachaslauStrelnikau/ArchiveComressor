@@ -62,7 +62,8 @@ final class ArchiveWindow extends JFrame {
     private final JComboBox<String> images = new JComboBox<>(new String[]{"Качество JPEG", LOSSLESS});
     private final JSpinner quality = new JSpinner(new SpinnerNumberModel(80, 70, 100, 1));
     private final JCheckBox progressive = new JCheckBox("Прогрессивный", true);
-    private final JCheckBox compressDocuments = new JCheckBox("Сжимать документы в ZIP", true);
+    private final JCheckBox compressDocuments = new JCheckBox("Сжимать документы в ZIP",
+            DesktopSettings.DEFAULT.compression().compressDocuments());
     private final JCheckBox verifyOutput = new JCheckBox("Проверить результирующий архив", true);
     private final JCheckBox includeHidden = new JCheckBox("Обрабатывать скрытые файлы", false);
     private final JCheckBox compressImages = new JCheckBox("Сжимать", true);
@@ -108,7 +109,7 @@ final class ArchiveWindow extends JFrame {
         setMinimumSize(new Dimension(710, 645));
         setContentPane(content());
         setupActions();
-        restore(load());
+        restore(DesktopSettings.load(preferences));
         refreshControls();
         setSize(850, 740);
         setLocationRelativeTo(null);
@@ -795,20 +796,6 @@ final class ArchiveWindow extends JFrame {
                 Desktop.getDesktop().open(path.toFile());
                 return null;
             }, ignored -> {}, this::showError));
-        }
-    }
-
-    private DesktopSettings load() {
-        try {
-            int stored = preferences.getInt("jpeg", 80);
-            return new DesktopSettings("", "",
-                    new CompressionSettings(stored == 0 ? OptionalInt.empty() : OptionalInt.of(stored),
-                            VideoQuality.valueOf(preferences.get("video", VideoQuality.HIGH.name())),
-                            preferences.getBoolean("jpegProgressive", true),
-                            preferences.getBoolean("compressImages", true), preferences.getBoolean("compressDocuments", true)),
-                    DesktopSettings.parallelism(preferences.get("jobs", AUTO)));
-        } catch (IllegalArgumentException ex) {
-            return DesktopSettings.DEFAULT;
         }
     }
 

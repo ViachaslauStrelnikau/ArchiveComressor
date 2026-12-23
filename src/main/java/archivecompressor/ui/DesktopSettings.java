@@ -8,9 +8,28 @@ import archivecompressor.engine.Parallelism;
 import java.nio.file.Path;
 import java.util.OptionalInt;
 import java.util.OptionalLong;
+import java.util.prefs.Preferences;
 
 record DesktopSettings(String input, String output, CompressionSettings compression, Parallelism jobs) {
-    static final DesktopSettings DEFAULT = new DesktopSettings("", "", CompressionSettings.DEFAULT, Parallelism.AUTO);
+    static final DesktopSettings DEFAULT = new DesktopSettings("", "",
+            new CompressionSettings(OptionalInt.of(80), CompressionSettings.VideoQuality.HIGH, true, true, false),
+            Parallelism.AUTO);
+
+    static DesktopSettings load(Preferences preferences) {
+        var defaults = DEFAULT.compression();
+        try {
+            int stored = preferences.getInt("jpeg", defaults.jpegQuality().orElseThrow());
+            return new DesktopSettings("", "",
+                    new CompressionSettings(stored == 0 ? OptionalInt.empty() : OptionalInt.of(stored),
+                            CompressionSettings.VideoQuality.valueOf(preferences.get("video", defaults.videoQuality().name())),
+                            preferences.getBoolean("jpegProgressive", defaults.jpegProgressive()),
+                            preferences.getBoolean("compressImages", defaults.compressImages()),
+                            preferences.getBoolean("compressDocuments", defaults.compressDocuments())),
+                    parallelism(preferences.get("jobs", "")));
+        } catch (IllegalArgumentException ex) {
+            return DEFAULT;
+        }
+    }
 
     record Prepared(DesktopSettings settings, ArchivePlan archive) {
         boolean matches(DesktopSettings current) {
