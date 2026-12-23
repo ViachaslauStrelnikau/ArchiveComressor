@@ -9,6 +9,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalLong;
 
 final class VideoCalibration {
     private static final Duration TIMEOUT = Duration.ofHours(2);
@@ -17,21 +18,14 @@ final class VideoCalibration {
             "color_space", "-colorspace", "color_transfer", "-color_trc", "color_primaries", "-color_primaries");
 
     private static final int CRF = 16;
-    record Measured(int crf, VideoVerification.Measured verification) {}
-
     private VideoCalibration() {}
-
-    static Optional<Measured> measure(Path ffmpeg, Path ffprobe, Path input, Path work, CompressionSettings.VideoQuality profile)
-            throws IOException {
-        return measure(ffmpeg, ffprobe, input, work, profile, null, Parallelism.videoThreads(Runtime.getRuntime().availableProcessors()), false, VideoQualityGate.MIN_VMAF, ignored -> {});
-    }
 
     static Optional<CandidateFile> prepare(Path tools, Path input, ArchivePlan.FileTask file, Path temporary,
                                            CompressionSettings.VideoQuality profile, int cpu, boolean legacy, double minimum,
                                            java.util.function.Consumer<String> progress) throws IOException {
         Path source = VerifiedCopy.destination(input, file.relativePath(), false);
         String hash = VerifiedCopy.sourceHash(input, file);
-        var result = measure(tools.resolve(NativeTools.Tool.FFMPEG.executable),
+        var result = encodeCandidate(tools.resolve(NativeTools.Tool.FFMPEG.executable),
                 tools.resolve(NativeTools.Tool.FFPROBE.executable), source, temporary.getParent(), profile, temporary, cpu, legacy, minimum, progress);
         if (result.isEmpty()) {
             return Optional.empty();
@@ -44,69 +38,59 @@ final class VideoCalibration {
             stored.force(true);
         }
         var verified = CandidateFile.inspect(temporary);
-        if (verified.bytes() != result.orElseThrow().verification().resultBytes()) {
+        if (verified.bytes() != result.orElseThrow()) {
             throw new VerifiedCopy.CopyFailure("candidate_changed", temporary);
         }
         return Optional.of(verified);
     }
 
-    private static Optional<Measured> measure(Path ffmpeg, Path ffprobe, Path input, Path work,
+    private static OptionalLong encodeCandidate(Path ffmpeg, Path ffprobe, Path input, Path work,
                                                CompressionSettings.VideoQuality profile, Path prepared, int cpu, boolean legacy, double minimum,
                                                java.util.function.Consumer<String> progress) throws IOException {
         if (profile == CompressionSettings.VideoQuality.ORIGINAL || !VideoProbe.supportedName(input)) {
-            return Optional.empty();
+            return OptionalLong.empty();
         }
-        String sourceHash = VerifiedCopy.hash(input);
+        boolean fast = profile == CompressionSettings.VideoQuality.FAST;
         progress.accept("video_probe");
         var fields = VideoProbe.readReport(ffprobe, input, work);
-        var proposed = VideoProbe.classify(fields, false);
-        if (proposed.isEmpty()) {
-            if (prepared != null) {
-                throw new VerifiedCopy.CopyFailure("video_unsupported_source", input);
-            }
-            return Optional.empty();
-        }
-        var stream = proposed.orElseThrow();
-        var timeline = VideoTimeline.inspect(ffprobe, input, work, stream, cpu);
-        if (timeline.isEmpty()) {
+        var stream = VideoProbe.classify(fields, false)
+                .orElseThrow(() -> new VerifiedCopy.CopyFailure("video_unsupported_source", input));
+        if (!fast && VideoTimeline.inspect(ffprobe, input, work, stream, cpu).isEmpty()) {
             throw new VerifiedCopy.CopyFailure("video_unsupported_timeline", input);
         }
         if (Files.getFileStore(work).getUsableSpace() / 2 < Files.size(input)) {
             throw new VerifiedCopy.CopyFailure("video_insufficient_temporary_space", input);
         }
         try (var scratch = new Scratch(work)) {
-            var result = full(ffmpeg, ffprobe, input, scratch.path, CRF, fields, stream, cpu, legacy, progress);
-            if (result.accepted(minimum)) {
-                requireSameSource(input, sourceHash);
-                retainCandidate(scratch.path, prepared);
-                return Optional.of(new Measured(CRF, result));
+            var candidate = scratch.path.resolve("full.mp4");
+            progress.accept("video_full_" + CRF);
+            encode(ffmpeg, input, candidate, scratch.path, CRF, fields, stream, cpu, legacy);
+            long resultBytes = Files.size(candidate);
+            if (!VideoQualityGate.savesEnough(Files.size(input), resultBytes)) {
+                throw new VerifiedCopy.CopyFailure("video_no_savings", input);
             }
-            return Optional.empty();
+            boolean unspecifiedSignal = preserveColorSignal(ffmpeg, input, candidate, scratch.path, fields, stream);
+            resultBytes = Files.size(candidate);
+            if (fast) {
+                if (!VideoQualityGate.savesEnough(Files.size(input), resultBytes)) {
+                    throw new VerifiedCopy.CopyFailure("video_no_savings", input);
+                }
+                progress.accept("video_verify_structure");
+                VideoVerification.verifyStructure(ffprobe, candidate, scratch.path, fields, stream, unspecifiedSignal);
+            } else {
+                progress.accept("video_verify");
+                if (!VideoVerification.verify(ffmpeg, ffprobe, input, candidate, scratch.path, cpu, unspecifiedSignal)
+                        .accepted(minimum)) {
+                    return OptionalLong.empty();
+                }
+            }
+            Files.move(candidate, prepared);
+            return OptionalLong.of(resultBytes);
         }
     }
 
-    private static void retainCandidate(Path work, Path prepared) throws IOException {
-        if (prepared != null) {
-            Files.move(work.resolve("full.mp4"), prepared);
-        }
-    }
-
-    private static void requireSameSource(Path input, String expected) throws IOException {
-        if (!expected.equals(VerifiedCopy.hash(input))) {
-            throw new VerifiedCopy.CopyFailure("source_changed", input);
-        }
-    }
-
-    private static VideoVerification.Measured full(Path ffmpeg, Path ffprobe, Path input, Path work, int crf,
-                                                    Map<String, String> fields, VideoProbe.Candidate stream, int cpu, boolean legacy,
-                                                    java.util.function.Consumer<String> progress) throws IOException {
-        Path candidate = work.resolve("full.mp4");
-        Files.deleteIfExists(candidate);
-        progress.accept("video_full_" + crf);
-        encode(ffmpeg, input, candidate, work, crf, fields, stream, cpu, legacy);
-        if (!VideoQualityGate.savesEnough(Files.size(input), Files.size(candidate))) {
-            throw new VerifiedCopy.CopyFailure("video_no_savings", input);
-        }
+    private static boolean preserveColorSignal(Path ffmpeg, Path input, Path candidate, Path work,
+                                               Map<String, String> fields, VideoProbe.Candidate stream) throws IOException {
         boolean unspecifiedSignal = hasUnspecifiedColorSignal(fields, stream.videoTrack());
         if (unspecifiedSignal) {
             HevcRangeSignal.preserveUnspecified(ffmpeg, candidate, work);
@@ -116,8 +100,7 @@ final class VideoCalibration {
             HevcRangeSignal.preserveUnspecifiedBt709(ffmpeg, candidate, work);
             unspecifiedSignal = true;
         }
-        progress.accept("video_verify");
-        return VideoVerification.verify(ffmpeg, ffprobe, input, candidate, work, cpu, unspecifiedSignal);
+        return unspecifiedSignal;
     }
 
     static boolean hasUnspecifiedColorSignal(Map<String, String> fields, int track) {

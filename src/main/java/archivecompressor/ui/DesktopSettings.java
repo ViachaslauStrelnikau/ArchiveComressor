@@ -12,16 +12,22 @@ import java.util.prefs.Preferences;
 
 record DesktopSettings(String input, String output, CompressionSettings compression, Parallelism jobs) {
     static final DesktopSettings DEFAULT = new DesktopSettings("", "",
-            new CompressionSettings(OptionalInt.of(80), CompressionSettings.VideoQuality.HIGH, true, true, false),
+            new CompressionSettings(OptionalInt.of(80), CompressionSettings.VideoQuality.FAST, true, true, false),
             Parallelism.AUTO);
 
     static DesktopSettings load(Preferences preferences) {
         var defaults = DEFAULT.compression();
         try {
             int stored = preferences.getInt("jpeg", defaults.jpegQuality().orElseThrow());
+            boolean videoEnabled = CompressionSettings.VideoQuality.valueOf(
+                    preferences.get("video", defaults.videoQuality().name())) != CompressionSettings.VideoQuality.ORIGINAL;
+            var video = videoEnabled
+                    ? (preferences.getBoolean("fastVideo", true) ? CompressionSettings.VideoQuality.FAST
+                            : CompressionSettings.VideoQuality.HIGH)
+                    : CompressionSettings.VideoQuality.ORIGINAL;
             return new DesktopSettings("", "",
                     new CompressionSettings(stored == 0 ? OptionalInt.empty() : OptionalInt.of(stored),
-                            CompressionSettings.VideoQuality.valueOf(preferences.get("video", defaults.videoQuality().name())),
+                            video,
                             preferences.getBoolean("jpegProgressive", defaults.jpegProgressive()),
                             preferences.getBoolean("compressImages", defaults.compressImages()),
                             preferences.getBoolean("compressDocuments", defaults.compressDocuments())),

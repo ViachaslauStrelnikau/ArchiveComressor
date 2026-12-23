@@ -29,6 +29,6 @@ public record CompressionSettings(OptionalInt jpegQuality, VideoQuality videoQua
     }
 
     public enum VideoQuality {
-        ORIGINAL, MAXIMUM, HIGH, COMPACT
+        ORIGINAL, MAXIMUM, HIGH, COMPACT, FAST
     }
 }

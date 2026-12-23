@@ -56,7 +56,7 @@ final class Cli {
                 CompressionSettings.MIN_JPEG_QUALITY, CompressionSettings.MAX_JPEG_QUALITY,
                 CompressionSettings.DEFAULT.jpegQuality().orElseThrow()), false),
         VIDEO("--video-quality", "пресет", "Пресеты " + choices(VideoQuality.values())
-                + ". По умолчанию " + key(CompressionSettings.DEFAULT.videoQuality()) + ".", false),
+                + ". Режим fast пропускает VMAF. По умолчанию " + key(CompressionSettings.DEFAULT.videoQuality()) + ".", false),
         DOCUMENTS("--compress-documents", "on|off", "Сжимать документы в ZIP. По умолчанию on.", false),
         HIDDEN("--include-hidden", "on|off", "Обрабатывать скрытые файлы и папки. По умолчанию on.", false),
         VERIFY("--verify-output", "on|off", "Проверять выходные файлы и папки после обработки. По умолчанию off.", false),

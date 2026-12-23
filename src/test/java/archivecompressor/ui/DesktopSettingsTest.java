@@ -33,10 +33,24 @@ class DesktopSettingsTest {
     }
 
     @Test
+    void enablesFastVideoByDefaultAndKeepsSavedOptOut() throws BackingStoreException {
+        var preferences = Preferences.userRoot().node("archivecompressor-test-" + UUID.randomUUID());
+        try {
+            assertEquals(CompressionSettings.VideoQuality.FAST, DesktopSettings.load(preferences).compression().videoQuality());
+            preferences.put("video", "HIGH");
+            assertEquals(CompressionSettings.VideoQuality.FAST, DesktopSettings.load(preferences).compression().videoQuality());
+            preferences.putBoolean("fastVideo", false);
+            assertEquals(CompressionSettings.VideoQuality.HIGH, DesktopSettings.load(preferences).compression().videoQuality());
+        } finally {
+            preferences.removeNode();
+        }
+    }
+
+    @Test
     void defaultsAndPlanValidityFollowPathsProfilesAndParallelism() {
         var defaults = DesktopSettings.DEFAULT;
         assertEquals(80, defaults.compression().jpegQuality().orElseThrow());
-        assertEquals(CompressionSettings.VideoQuality.HIGH, defaults.compression().videoQuality());
+        assertEquals(CompressionSettings.VideoQuality.FAST, defaults.compression().videoQuality());
         assertEquals(Parallelism.AUTO, defaults.jobs());
         var settings = new DesktopSettings("Исходник", "Результат", defaults.compression(), defaults.jobs());
         var archive = new ArchivePlan(new ArchivePaths(Path.of(settings.input()), Path.of(settings.output())),

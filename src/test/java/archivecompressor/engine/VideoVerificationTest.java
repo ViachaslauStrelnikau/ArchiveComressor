@@ -12,6 +12,18 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class VideoVerificationTest {
     @Test
+    void fastTimingRequiresEqualPositiveDurationAndReportedFrameCount() {
+        var original = Map.of("format.duration", "1.000000", "streams.stream.1.nb_frames", "25");
+        assertTrue(VideoVerification.matchesFastTiming(original, 1,
+                Map.of("format.duration", "1.0", "streams.stream.0.nb_frames", "25"), 0));
+        assertFalse(VideoVerification.matchesFastTiming(original, 1,
+                Map.of("format.duration", "0.960000", "streams.stream.0.nb_frames", "25"), 0));
+        assertFalse(VideoVerification.matchesFastTiming(original, 1,
+                Map.of("format.duration", "1.0", "streams.stream.0.nb_frames", "24"), 0));
+        assertFalse(VideoVerification.matchesFastTiming(original, 1, Map.of("format.duration", "1.0"), 0));
+    }
+
+    @Test
     void preservesColorDescriptionWhenOnlyTheRangeIsUnspecified() {
         var source = new HashMap<>(Map.of("streams.stream.0.color_range", "unknown",
                 "streams.stream.0.color_space", "bt709", "streams.stream.0.color_transfer", "bt709",

@@ -84,6 +84,19 @@ class JobJournalTest {
     }
 
     @Test
+    void resumesWithTheSavedFastVideoMode() throws Exception {
+        Path output = temporary.resolve("Компактный архив");
+        var settings = new CompressionSettings(OptionalInt.of(80), CompressionSettings.VideoQuality.FAST,
+                true, true, false);
+        start(sample(output), settings, Parallelism.AUTO, "test");
+
+        var resumed = new CopyJob().resume(output, java.util.Optional.empty(), new CopyJob.Cancellation());
+
+        assertEquals("completed", resumed.state());
+        assertEquals(CompressionSettings.VideoQuality.FAST, resumed.compression().videoQuality());
+    }
+
+    @Test
     void persistsPlanSettingsAndPathsAcrossConnections() throws Exception {
         Path output = temporary.resolve("Компактный архив");
         var plan = sample(output);

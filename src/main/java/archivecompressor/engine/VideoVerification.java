@@ -42,14 +42,9 @@ final class VideoVerification {
     static Measured verify(Path ffmpeg, Path ffprobe, Path input, Path candidate, Path work, int cpu,
                            boolean verifiedUnspecifiedSignal) throws IOException {
         var sourceFields = VideoProbe.readReport(ffprobe, input, work);
-        var candidateFields = VideoProbe.readReport(ffprobe, candidate, work);
         var source = VideoProbe.classify(sourceFields, false).orElseThrow(() -> failure("video_unsupported_source", input));
-        var encoded = VideoProbe.classify(candidateFields, true).orElseThrow(() -> failure("video_unsupported_result", candidate));
-        if (!matchesLayout(source, encoded)
-                || !matchesMetadata(remap(sourceFields, source), candidateFields, encoded, source.hasTimecode(),
-                        verifiedUnspecifiedSignal)) {
-            throw failure("video_streams_changed", candidate);
-        }
+        var candidateFields = VideoProbe.readReport(ffprobe, candidate, work);
+        var encoded = checkStructure(candidate, sourceFields, source, candidateFields, verifiedUnspecifiedSignal);
         var sourceTimeline = VideoTimeline.inspect(ffprobe, input, work, source, cpu);
         var encodedTimeline = VideoTimeline.inspect(ffprobe, candidate, work, encoded, cpu);
         if (sourceTimeline.isEmpty() || !sourceTimeline.equals(encodedTimeline)) {
@@ -66,6 +61,39 @@ final class VideoVerification {
         }
         int frames = sourceTimeline.orElseThrow().frames();
         return new Measured(frames, Files.size(input), Files.size(candidate), vmaf(ffmpeg, input, candidate, work, frames, cpu));
+    }
+
+    static void verifyStructure(Path ffprobe, Path candidate, Path work, Map<String, String> sourceFields,
+                                VideoProbe.Candidate source, boolean verifiedUnspecifiedSignal) throws IOException {
+        var candidateFields = VideoProbe.readReport(ffprobe, candidate, work);
+        var encoded = checkStructure(candidate, sourceFields, source, candidateFields, verifiedUnspecifiedSignal);
+        if (!matchesFastTiming(sourceFields, source.videoTrack(), candidateFields, encoded.videoTrack())) {
+            throw failure("video_timeline_changed", candidate);
+        }
+    }
+
+    private static VideoProbe.Candidate checkStructure(Path candidate, Map<String, String> sourceFields,
+                                                      VideoProbe.Candidate source, Map<String, String> candidateFields,
+                                                      boolean verifiedUnspecifiedSignal) throws IOException {
+        var encoded = VideoProbe.classify(candidateFields, true).orElseThrow(() -> failure("video_unsupported_result", candidate));
+        if (!matchesLayout(source, encoded)
+                || !matchesMetadata(remap(sourceFields, source), candidateFields, encoded, source.hasTimecode(),
+                        verifiedUnspecifiedSignal)) {
+            throw failure("video_streams_changed", candidate);
+        }
+        return encoded;
+    }
+
+    static boolean matchesFastTiming(Map<String, String> source, int sourceTrack, Map<String, String> candidate,
+                                     int candidateTrack) {
+        try {
+            var duration = new BigDecimal(source.getOrDefault("format.duration", ""));
+            long frames = Long.parseLong(source.getOrDefault("streams.stream." + sourceTrack + ".nb_frames", ""));
+            return duration.signum() > 0 && duration.compareTo(new BigDecimal(candidate.getOrDefault("format.duration", ""))) == 0
+                    && frames > 0 && frames == Long.parseLong(candidate.getOrDefault("streams.stream." + candidateTrack + ".nb_frames", ""));
+        } catch (NumberFormatException ex) {
+            return false;
+        }
     }
 
     private static boolean matchesLayout(VideoProbe.Candidate source, VideoProbe.Candidate candidate) {

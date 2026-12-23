@@ -661,8 +661,10 @@ public final class CopyJob {
                                     new JobEvent.Progress(jobId, task.ordinal(), task.file().relativePath(), stageName, 0)));
                     if (result.isPresent()) {
                         var candidate = result.orElseThrow();
+                        String verified = compression.videoQuality() == CompressionSettings.VideoQuality.FAST
+                                ? "video_hevc_fast" : "video_hevc_verified";
                         return new Staging(task, candidate.sha256(), candidate.bytes(), reservedBytes, null, true,
-                                "video_hevc_verified", null);
+                                verified, null);
                     }
                     note = "video_candidate_rejected";
                 } catch (InterruptedIOException ex) {

@@ -68,6 +68,7 @@ final class ArchiveWindow extends JFrame {
     private final JCheckBox includeHidden = new JCheckBox("Обрабатывать скрытые файлы", false);
     private final JCheckBox compressImages = new JCheckBox("Сжимать", true);
     private final JCheckBox video = new JCheckBox("Сжимать", true);
+    private final JCheckBox fastVideo = new JCheckBox("Быстрый режим", true);
     private final JTextField jobs = new JTextField(AUTO, 5);
     private final JButton analyze = new JButton("Анализировать");
     private final JButton start = new JButton("Начать");
@@ -131,9 +132,11 @@ final class ArchiveWindow extends JFrame {
         compressDocuments.setOpaque(false);
         compressImages.setOpaque(false);
         video.setOpaque(false);
+        fastVideo.setOpaque(false);
         compressDocuments.setToolTipText("Если снять флажок, документы и другие файлы вне категорий изображений и видео копируются без изменений");
         compressImages.setToolTipText("Если снять флажок, изображения копируются без изменений");
         video.setToolTipText("Если снять флажок, видео копируется без изменений");
+        fastVideo.setToolTipText("Пропустить оценку VMAF и полную проверку видео. Проверить дорожки, длительность и размер.");
         row(controls, "Документы", compressDocuments, null, 3);
         var imagePanel = new JPanel(new FlowLayout(FlowLayout.LEADING, 0, 0));
         imagePanel.setOpaque(false);
@@ -150,6 +153,8 @@ final class ArchiveWindow extends JFrame {
         var videoPanel = new JPanel(new FlowLayout(FlowLayout.LEADING, 0, 0));
         videoPanel.setOpaque(false);
         videoPanel.add(video);
+        videoPanel.add(Box.createHorizontalStrut(12));
+        videoPanel.add(fastVideo);
         videoPanel.add(Box.createHorizontalStrut(18));
         var jobsLabel = new JLabel("Параллельность ");
         jobsLabel.setLabelFor(jobs);
@@ -249,6 +254,7 @@ final class ArchiveWindow extends JFrame {
         watch(jobs, () -> changed(false));
         images.addActionListener(event -> changed(false));
         video.addActionListener(event -> changed(false));
+        fastVideo.addActionListener(event -> changed(false));
         compressImages.addActionListener(event -> changed(false));
         compressDocuments.addActionListener(event -> changed(false));
         includeHidden.addActionListener(event -> changed(false));
@@ -325,9 +331,13 @@ final class ArchiveWindow extends JFrame {
         } catch (java.text.ParseException ex) {
             throw new IllegalArgumentException("Качество JPEG должно быть от 70 до 100.", ex);
         }
+        VideoQuality videoQuality = VideoQuality.ORIGINAL;
+        if (video.isSelected()) {
+            videoQuality = fastVideo.isSelected() ? VideoQuality.FAST : VideoQuality.HIGH;
+        }
         return new DesktopSettings(input.getText(), output.getText(),
                 new CompressionSettings(images.getSelectedIndex() == 1 ? OptionalInt.empty() : OptionalInt.of((int) quality.getValue()),
-                        video.isSelected() ? VideoQuality.HIGH : VideoQuality.ORIGINAL, progressive.isSelected(),
+                        videoQuality, progressive.isSelected(),
                         compressImages.isSelected(), compressDocuments.isSelected()),
                 DesktopSettings.parallelism(jobs.getText()));
     }
@@ -673,6 +683,7 @@ final class ArchiveWindow extends JFrame {
             case "jp2_convert" -> "Преобразование JPEG 2000";
             case "video_probe" -> "Проверка дорожек и кадров";
             case "video_verify" -> "Проверка результата и VMAF";
+            case "video_verify_structure" -> "Проверка дорожек и длительности";
             case "jpeg_verify_output" -> "Проверка JPEG перед записью";
             case "image_prepare_lossless" -> "Подготовка изображения";
             case "jpeg_encode_lossless" -> "JPEG без потерь";
@@ -774,6 +785,7 @@ final class ArchiveWindow extends JFrame {
             component.setEnabled(editable && !unfinished);
         }
         boolean editImages = editable && !unfinished && compressImages.isSelected();
+        fastVideo.setEnabled(editable && !unfinished && video.isSelected());
         images.setEnabled(editImages);
         quality.setEnabled(editImages && images.getSelectedIndex() == 0);
         progressive.setEnabled(editImages);
@@ -808,6 +820,9 @@ final class ArchiveWindow extends JFrame {
             quality.setValue(settings.compression().jpegQuality().orElse(80));
             progressive.setSelected(settings.compression().jpegProgressive());
             video.setSelected(settings.compression().videoQuality() != VideoQuality.ORIGINAL);
+            fastVideo.setSelected(video.isSelected()
+                    ? settings.compression().videoQuality() == VideoQuality.FAST
+                    : preferences.getBoolean("fastVideo", true));
             compressImages.setSelected(settings.compression().compressImages());
             compressDocuments.setSelected(settings.compression().compressDocuments());
             jobs.setText(settings.jobs().limit().isPresent() ? Integer.toString(settings.jobs().limit().getAsInt()) : AUTO);
@@ -823,6 +838,7 @@ final class ArchiveWindow extends JFrame {
             preferences.putBoolean("compressImages", settings.compression().compressImages());
             preferences.putBoolean("compressDocuments", settings.compression().compressDocuments());
             preferences.put("video", settings.compression().videoQuality().name());
+            preferences.putBoolean("fastVideo", fastVideo.isSelected());
             preferences.put("jobs", settings.jobs().limit().isPresent() ? Integer.toString(settings.jobs().limit().getAsInt()) : AUTO);
         } catch (IllegalArgumentException | SecurityException ex) {
             log("Не удалось сохранить предпочтения.");
