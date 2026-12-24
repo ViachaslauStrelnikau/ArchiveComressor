@@ -265,7 +265,7 @@ final class ArchiveWindow extends JFrame {
         analyze.addActionListener(event -> analyze());
         start.addActionListener(event -> start(false));
         resume.addActionListener(event -> start(true));
-        stop.addActionListener(event -> stop());
+        stop.addActionListener(event -> confirmStop());
         pause.addActionListener(event -> pause());
         report.addActionListener(event -> openReport());
         addWindowListener(new WindowAdapter() {
@@ -463,6 +463,14 @@ final class ArchiveWindow extends JFrame {
             showError(error);
             refreshControls();
         });
+    }
+
+    private void confirmStop() {
+        if (cancellation != null && JOptionPane.showConfirmDialog(this,
+                "Остановить обработку? Её можно будет продолжить позже.", "Остановка задания",
+                JOptionPane.YES_NO_OPTION, JOptionPane.QUESTION_MESSAGE) == JOptionPane.YES_OPTION) {
+            stop();
+        }
     }
 
     private void stop() {
