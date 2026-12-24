@@ -19,6 +19,31 @@ class JobJournalTest {
     Path temporary;
 
     @Test
+    void reportDetailsShowsPublishedAndFailedPaths() throws Exception {
+        Path output = temporary.resolve("Результат");
+        var workspace = JobWorkspace.forDestination(output);
+        start(sample(output), CompressionSettings.DEFAULT, Parallelism.AUTO, "test");
+        try (var connection = JobJournal.openForExecution(workspace);
+             var statement = connection.createStatement()) {
+            statement.execute("UPDATE task SET state = 'copied'");
+            JobReport.write(workspace, connection, "test");
+        }
+        var snapshot = JobJournal.read(workspace);
+        var copied = ReportDetails.read(snapshot).entries().getFirst();
+        assertEquals(snapshot.input().resolve("отчёт.txt").toString(), copied.source());
+        assertEquals(snapshot.output().resolve("отчёт.txt").toString(), copied.destination());
+        assertEquals("Скопирован без сжатия", copied.action());
+
+        try (var connection = JobJournal.openForExecution(workspace);
+             var statement = connection.createStatement()) {
+            statement.execute("UPDATE task SET state = 'failed', error_code = 'read_error'");
+        }
+        var failed = ReportDetails.read(snapshot).entries().getFirst();
+        assertEquals("", failed.destination());
+        assertTrue(failed.action().contains("Не удалось прочитать"));
+    }
+
+    @Test
     void completionSummaryCountsCategoriesAndReportsFailures() throws Exception {
         Path output = temporary.resolve("Результат");
         var plan = sample(output);

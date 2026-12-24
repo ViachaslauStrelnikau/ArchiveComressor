@@ -11,6 +11,7 @@ import archivecompressor.engine.JobControl;
 import archivecompressor.engine.JobEvent;
 import archivecompressor.engine.JobJournal;
 import archivecompressor.engine.Parallelism;
+import archivecompressor.engine.ReportDetails;
 
 import javax.swing.*;
 import javax.swing.event.DocumentEvent;
@@ -21,6 +22,8 @@ import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
@@ -812,11 +815,95 @@ final class ArchiveWindow extends JFrame {
 
     private void openReport() {
         if (saved != null) {
-            saved.snapshot().report().ifPresent(path -> background(() -> {
-                Desktop.getDesktop().open(path.toFile());
-                return null;
-            }, ignored -> {}, this::showError));
+            var snapshot = saved.snapshot();
+            if (snapshot.report().isPresent()) {
+                background(() -> ReportDetails.read(snapshot),
+                        details -> showReport(snapshot, details), this::showError);
+            }
         }
+    }
+
+    private void showReport(JobJournal.Snapshot snapshot, ReportDetails details) {
+        var dialog = new JDialog(this, "Отчёт о сжатии", Dialog.ModalityType.MODELESS);
+        var overview = new JTextArea();
+        overview.setEditable(false);
+        overview.setOpaque(false);
+        overview.setFont(UIManager.getFont("Label.font"));
+        var text = new StringBuilder("Исходный размер: ").append(size(snapshot.sourceBytes()))
+                .append("    Размер результата: ").append(size(snapshot.resultBytes()))
+                .append("\nФайлов: ").append(snapshot.files())
+                .append("    Ошибок и исключений: ").append(snapshot.errors() + snapshot.issues());
+        for (var entry : List.of(Map.entry(CompletionSummary.Kind.PHOTOS, "Фото"),
+                Map.entry(CompletionSummary.Kind.DOCUMENTS, "Документы"),
+                Map.entry(CompletionSummary.Kind.VIDEOS, "Видео"))) {
+            var count = details.summary().counts().get(entry.getKey());
+            if (count != null) {
+                text.append("\n").append(entry.getValue()).append(" — обработано: ").append(count.processed())
+                        .append(", скопировано без сжатия: ").append(count.copied());
+                if (count.failed() > 0) text.append(", не завершено: ").append(count.failed());
+            }
+        }
+        overview.setText(text.toString());
+        var model = new DefaultTableModel(new String[]{"Исходный файл", "Результат", "Действие"}, 0) {
+            @Override public boolean isCellEditable(int row, int column) { return false; }
+        };
+        for (var entry : details.entries()) {
+            model.addRow(new Object[]{entry.source(), entry.destination(), entry.action()});
+        }
+        for (var issue : details.summary().issues()) {
+            model.addRow(new Object[]{"", "", "Замечание: " + issue});
+        }
+        for (var largeFile : details.summary().largeFiles()) {
+            model.addRow(new Object[]{"", "", "Большой файл: " + largeFile});
+        }
+        var table = new JTable(model) {
+            @Override public String getToolTipText(java.awt.event.MouseEvent event) {
+                int row = rowAtPoint(event.getPoint());
+                int column = columnAtPoint(event.getPoint());
+                return row < 0 || column < 0 ? null : String.valueOf(getValueAt(row, column));
+            }
+        };
+        table.setAutoResizeMode(JTable.AUTO_RESIZE_OFF);
+        table.getColumnModel().getColumn(0).setPreferredWidth(400);
+        table.getColumnModel().getColumn(1).setPreferredWidth(400);
+        table.getColumnModel().getColumn(2).setPreferredWidth(240);
+        var buttons = new JPanel(new FlowLayout(FlowLayout.TRAILING));
+        var export = new JButton("Экспортировать CSV");
+        export.addActionListener(event -> exportReport(dialog, snapshot));
+        var close = new JButton("Закрыть");
+        close.addActionListener(event -> dialog.dispose());
+        buttons.add(export);
+        buttons.add(close);
+        var content = new JPanel(new BorderLayout(8, 8));
+        content.setBorder(BorderFactory.createEmptyBorder(12, 12, 12, 12));
+        content.add(overview, BorderLayout.NORTH);
+        content.add(new JScrollPane(table), BorderLayout.CENTER);
+        content.add(buttons, BorderLayout.SOUTH);
+        dialog.setContentPane(content);
+        var screen = GraphicsEnvironment.getLocalGraphicsEnvironment().getMaximumWindowBounds();
+        dialog.setSize(Math.min(1000, screen.width - 40), Math.min(620, screen.height - 40));
+        dialog.setLocationRelativeTo(this);
+        dialog.setVisible(true);
+    }
+
+    private void exportReport(JDialog dialog, JobJournal.Snapshot snapshot) {
+        var chooser = new JFileChooser();
+        chooser.setDialogTitle("Экспорт отчёта CSV");
+        chooser.setSelectedFile(new java.io.File("отчёт.csv"));
+        if (chooser.showSaveDialog(dialog) != JFileChooser.APPROVE_OPTION) return;
+        Path target = chooser.getSelectedFile().toPath().toAbsolutePath().normalize();
+        if (!target.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".csv")) {
+            target = target.resolveSibling(target.getFileName() + ".csv");
+        }
+        if (Files.exists(target) && JOptionPane.showConfirmDialog(dialog,
+                "Файл уже существует. Заменить его?", "Экспорт отчёта",
+                JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE) != JOptionPane.YES_OPTION) return;
+        Path destination = target;
+        background(() -> {
+            Files.copy(snapshot.report().orElseThrow(), destination, StandardCopyOption.REPLACE_EXISTING);
+            return null;
+        }, ignored -> JOptionPane.showMessageDialog(dialog, "Отчёт сохранён.", "Экспорт отчёта",
+                JOptionPane.INFORMATION_MESSAGE), this::showError);
     }
 
     private void restore(DesktopSettings settings) {
