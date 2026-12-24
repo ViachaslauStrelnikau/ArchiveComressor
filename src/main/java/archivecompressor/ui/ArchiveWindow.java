@@ -891,7 +891,14 @@ final class ArchiveWindow extends JFrame {
         chooser.setDialogTitle("Экспорт отчёта CSV");
         chooser.setSelectedFile(new java.io.File("отчёт.csv"));
         if (chooser.showSaveDialog(dialog) != JFileChooser.APPROVE_OPTION) return;
-        Path target = chooser.getSelectedFile().toPath().toAbsolutePath().normalize();
+        Path target;
+        try {
+            target = chooser.getSelectedFile().toPath().toAbsolutePath().normalize();
+        } catch (java.nio.file.InvalidPathException exception) {
+            JOptionPane.showMessageDialog(dialog, "Проверьте имя и путь файла отчёта.", "Экспорт отчёта",
+                    JOptionPane.ERROR_MESSAGE);
+            return;
+        }
         if (!target.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".csv")) {
             target = target.resolveSibling(target.getFileName() + ".csv");
         }
