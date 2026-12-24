@@ -17,6 +17,8 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.TreeSet;
 import java.util.function.Consumer;
+import java.util.function.BooleanSupplier;
+import java.util.concurrent.CancellationException;
 
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 import static java.nio.file.StandardOpenOption.READ;
@@ -34,6 +36,12 @@ public final class ArchivePlanner {
 
     public ArchivePlan analyze(Path input, Path output, Parallelism jobs, boolean includeHidden,
                                Consumer<Scan> progress) throws IOException {
+        return analyze(input, output, jobs, includeHidden, progress, () -> false);
+    }
+
+    public ArchivePlan analyze(Path input, Path output, Parallelism jobs, boolean includeHidden,
+                               Consumer<Scan> progress, BooleanSupplier cancelled) throws IOException {
+        checkCancelled(cancelled);
         ArchivePaths paths = ArchivePaths.resolve(input, output);
         Path volumePath = paths.output();
         while (volumePath != null && !Files.exists(volumePath, NOFOLLOW_LINKS)) {
@@ -48,8 +56,9 @@ public final class ArchivePlanner {
         var pending = new ArrayDeque<Child>();
         long bytes = 0;
         long updated = System.nanoTime() - 250_000_000;
-        addChildren(paths.input(), false, pending);
+        addChildren(paths.input(), false, pending, cancelled);
         while (!pending.isEmpty()) {
+            checkCancelled(cancelled);
             Child child = pending.pop();
             Path relative = paths.input().relativize(child.path());
             if (System.nanoTime() - updated >= 250_000_000) {
@@ -63,7 +72,7 @@ public final class ArchivePlanner {
                 } else if (!includeHidden && Files.isHidden(child.path())) {
                     continue;
                 } else if (attributes.isDirectory()) {
-                    addChildren(child.path(), child.collides(), pending);
+                    addChildren(child.path(), child.collides(), pending, cancelled);
                     if (child.collides()) {
                         issues.add(new Issue(relative, Reason.NAME_COLLISION));
                     } else {
@@ -85,8 +94,9 @@ public final class ArchivePlanner {
             }
         }
         int workers = jobs.workers(4L * 1024 * 1024);
-        long peak = files.stream().map(file -> temporaryEstimate(paths.input(), file)).sorted(Comparator.reverseOrder())
+        long peak = files.stream().map(file -> { checkCancelled(cancelled); return temporaryEstimate(paths.input(), file); }).sorted(Comparator.reverseOrder())
                 .limit(workers).reduce(0L, Math::addExact);
+        checkCancelled(cancelled);
         return new ArchivePlan(paths, directories, files, issues, bytes, Files.getFileStore(volumePath).getUsableSpace(), peak);
     }
 
@@ -110,10 +120,15 @@ public final class ArchivePlanner {
         return names.stream().filter(name -> !name.isEmpty()).toList();
     }
 
-    private static void addChildren(Path directory, boolean ancestorCollides, ArrayDeque<Child> pending) throws IOException {
+    private static void checkCancelled(BooleanSupplier cancelled) {
+        if (cancelled.getAsBoolean()) throw new CancellationException("Анализ остановлен.");
+    }
+
+    private static void addChildren(Path directory, boolean ancestorCollides, ArrayDeque<Child> pending, BooleanSupplier cancelled) throws IOException {
         var children = new ArrayList<Path>();
         try (var stream = Files.newDirectoryStream(directory)) {
             for (Path child : stream) {
+                checkCancelled(cancelled);
                 children.add(child);
             }
         } catch (DirectoryIteratorException ex) {
@@ -123,6 +138,7 @@ public final class ArchivePlanner {
         var names = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
         var ordered = new ArrayList<Child>(children.size());
         for (Path child : children) {
+            checkCancelled(cancelled);
             boolean newName = names.add(child.getFileName().toString());
             ordered.add(new Child(child, ancestorCollides || !newName));
         }

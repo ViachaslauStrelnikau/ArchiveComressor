@@ -93,6 +93,7 @@ final class ArchiveWindow extends JFrame {
     private DesktopSettings.Prepared plan;
     private JobControl.Saved saved;
     private CopyJob.Cancellation cancellation;
+    private java.util.concurrent.atomic.AtomicBoolean analysisCancelled;
     private Path runOutput;
     private long started;
     private long stoppedAt;
@@ -355,6 +356,8 @@ final class ArchiveWindow extends JFrame {
             plan = null;
             generation++;
             phase = Phase.ANALYZING;
+            var cancelled = new java.util.concurrent.atomic.AtomicBoolean();
+            analysisCancelled = cancelled;
             status.setText("Анализ архива");
             overall.setValue(0);
             overall.setIndeterminate(true);
@@ -363,8 +366,13 @@ final class ArchiveWindow extends JFrame {
             background(() -> {
                 var paths = ArchivePaths.resolve(source, destination);
                 JobControl.checkNewDestination(paths.output());
-                return new ArchivePlanner().analyze(source, destination, chosen.jobs(), includeHiddenFiles, scanner::set);
+                return new ArchivePlanner().analyze(source, destination, chosen.jobs(), includeHiddenFiles, scanner::set, cancelled::get);
             }, result -> {
+                if (cancelled.get()) {
+                    analysisStopped();
+                    return;
+                }
+                analysisCancelled = null;
                 phase = Phase.IDLE;
                 scanner.set(null);
                 overall.setIndeterminate(false);
@@ -377,7 +385,10 @@ final class ArchiveWindow extends JFrame {
                         size(result.usableBytes())));
                 log("Анализ завершён. " + counts.getText());
                 refreshControls();
-            }, this::operationFailed);
+            }, error -> {
+                if (cancelled.get()) analysisStopped();
+                else { analysisCancelled = null; operationFailed(error); }
+            });
         } catch (IllegalArgumentException ex) {
             showError(ex);
         }
@@ -469,11 +480,39 @@ final class ArchiveWindow extends JFrame {
     }
 
     private void confirmStop() {
+        if (analysisCancelled != null) {
+            var current = analysisCancelled;
+            if (JOptionPane.showConfirmDialog(this, "Остановить анализ?", "Остановка анализа",
+                    JOptionPane.YES_NO_OPTION, JOptionPane.QUESTION_MESSAGE) == JOptionPane.YES_OPTION
+                    && analysisCancelled == current) {
+                stopAnalysis();
+            }
+            return;
+        }
         if (cancellation != null && JOptionPane.showConfirmDialog(this,
                 "Остановить обработку? Её можно будет продолжить позже.", "Остановка задания",
                 JOptionPane.YES_NO_OPTION, JOptionPane.QUESTION_MESSAGE) == JOptionPane.YES_OPTION) {
             stop();
         }
+    }
+
+    private void stopAnalysis() {
+        phase = Phase.STOPPING;
+        status.setText("Анализ останавливается");
+        analysisCancelled.set(true);
+        refreshControls();
+    }
+
+    private void analysisStopped() {
+        analysisCancelled = null;
+        scanner.set(null);
+        phase = Phase.IDLE;
+        overall.setIndeterminate(false);
+        overall.setString(null);
+        status.setText("Анализ остановлен");
+        log("Анализ остановлен.");
+        if (closing) disposeWindow();
+        else refreshControls();
     }
 
     private void stop() {
@@ -806,7 +845,7 @@ final class ArchiveWindow extends JFrame {
         start.setEnabled(editable && !unfinished && plan != null);
         boolean waitingForPause = pausePending || saved != null && saved.writerActive() && saved.snapshot().pauseRequested();
         pause.setEnabled(!waitingForPause && (external || phase == Phase.RUNNING && engineStarted));
-        stop.setEnabled(phase == Phase.RUNNING || phase == Phase.PAUSING);
+        stop.setEnabled(phase == Phase.ANALYZING || phase == Phase.RUNNING || phase == Phase.PAUSING);
         resume.setEnabled(editable && unfinished);
         report.setEnabled(saved != null && saved.snapshot().report().isPresent());
         verifyOutput.setEnabled(editable);
@@ -948,11 +987,27 @@ final class ArchiveWindow extends JFrame {
     }
 
     private void close() {
-        if (cancellation != null) {
+        if (analysisCancelled != null) {
+            var current = analysisCancelled;
+            if (phase != Phase.STOPPING && JOptionPane.showConfirmDialog(this,
+                    "Остановить анализ и закрыть окно?", "Анализ выполняется",
+                    JOptionPane.YES_NO_OPTION) == JOptionPane.YES_OPTION) {
+                if (analysisCancelled == current) {
+                    closing = true;
+                    stopAnalysis();
+                } else {
+                    disposeWindow();
+                }
+            }
+        } else if (cancellation != null) {
             if (JOptionPane.showConfirmDialog(this, "Остановить задание и закрыть окно?", "Задание выполняется",
                     JOptionPane.YES_NO_OPTION) == JOptionPane.YES_OPTION) {
-                closing = true;
-                stop();
+                if (cancellation != null) {
+                    closing = true;
+                    stop();
+                } else {
+                    disposeWindow();
+                }
             }
         } else {
             try {

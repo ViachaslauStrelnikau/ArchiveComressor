@@ -26,6 +26,19 @@ class ArchivePlannerTest {
     private final ArchivePlanner planner = new ArchivePlanner();
 
     @Test
+    void cancelledAnalysisStopsWithoutCreatingOutput() throws Exception {
+        Path source = Files.createDirectory(temporary.resolve("Входные файлы"));
+        Files.writeString(source.resolve("файл.txt"), "sample");
+        Path output = temporary.resolve("Выходные файлы");
+        var checks = new java.util.concurrent.atomic.AtomicInteger();
+        assertThrows(java.util.concurrent.CancellationException.class,
+                () -> planner.analyze(source, output, Parallelism.AUTO, true, ignored -> {},
+                        () -> checks.incrementAndGet() >= 3));
+        assertFalse(Files.exists(output));
+        assertEquals("sample", Files.readString(source.resolve("файл.txt")));
+    }
+
+    @Test
     void excludesHiddenFilesAndEntireHiddenDirectoriesWhenRequested() throws Exception {
         assumeTrue(System.getProperty("os.name").startsWith("Windows"));
         Path source = Files.createDirectory(temporary.resolve("Входная папка"));
